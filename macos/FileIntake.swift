@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// Unified local file intake for Finder drops, Dock drops, Open panels, and macOS Services.
 public enum FileIntake {
@@ -17,17 +18,61 @@ public enum FileIntake {
         } else if let nsURL = item as? NSURL {
             url = nsURL as URL
         } else if let data = item as? Data {
-            url = URL(dataRepresentation: data, relativeTo: nil)
-        } else if let text = item as? String {
-            if text.hasPrefix("/") {
-                url = URL(fileURLWithPath: text)
+            if let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !text.isEmpty,
+               let parsed = text.hasPrefix("/") ? URL(fileURLWithPath: text) : URL(string: text),
+               parsed.isFileURL {
+                url = parsed
             } else {
-                url = URL(string: text)
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            }
+        } else if let text = item as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("/") {
+                url = URL(fileURLWithPath: trimmed)
+            } else {
+                url = URL(string: trimmed)
             }
         } else {
             url = nil
         }
-        return url?.isFileURL == true ? url : nil
+        guard let candidate = url, candidate.isFileURL else { return nil }
+        return (candidate as NSURL).filePathURL ?? candidate
+    }
+
+    /// Resolve file URLs from SwiftUI `.onDrop` item providers (handling Finder `public.file-url`
+    /// Data/NSURL/file-reference payloads as well as direct `URL` objects) in provider order.
+    public static func resolveDroppedURLs(from providers: [NSItemProvider]) async -> [URL] {
+        guard !providers.isEmpty else { return [] }
+        let fileURLTypeID = UTType.fileURL.identifier
+        var resolved: [URL] = []
+        for provider in providers {
+            if let url = await loadFileURL(from: provider, fileURLTypeID: fileURLTypeID) {
+                resolved.append(url)
+            }
+        }
+        return resolved
+    }
+
+    private static func loadFileURL(from provider: NSItemProvider, fileURLTypeID: String) async -> URL? {
+        if provider.hasItemConformingToTypeIdentifier(fileURLTypeID) {
+            let itemURL: URL? = await withCheckedContinuation { continuation in
+                provider.loadItem(forTypeIdentifier: fileURLTypeID, options: nil) { item, _ in
+                    continuation.resume(returning: fileURL(from: item))
+                }
+            }
+            if let itemURL {
+                return itemURL
+            }
+        }
+        if provider.canLoadObject(ofClass: URL.self) {
+            return await withCheckedContinuation { continuation in
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    continuation.resume(returning: fileURL(from: url))
+                }
+            }
+        }
+        return nil
     }
 
     public static func collectSupportedFiles(from urls: [URL]) throws -> [URL] {

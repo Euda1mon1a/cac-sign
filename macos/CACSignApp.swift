@@ -77,20 +77,30 @@ public final class CACSignAppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 let targetVM = Self.sharedVM ?? WorkspaceViewModel()
                 await targetVM.loadBootstrapState()
-                let payload: [String: Any] = [
-                    "smoke_ok": true,
+                let pythonOK = targetVM.diagnostics != nil
+                let smokeOK = pythonOK && targetVM.bannerError == nil
+                var payload: [String: Any] = [
+                    "smoke_ok": smokeOK,
+                    "python_ok": pythonOK,
                     "personas_count": targetVM.personasState.personas.count,
                     "profiles_count": targetVM.profiles.count,
                     "dod_roots_trusted": targetVM.diagnostics?.dod_roots_trusted ?? TokenMonitor.shared.status.dodRootsTrusted
                 ]
+                if let err = targetVM.bannerError, !err.isEmpty {
+                    payload["error"] = err
+                }
                 if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
                    let jsonLine = String(data: data, encoding: .utf8) {
                     FileHandle.standardOutput.write(Data((jsonLine + "\n").utf8))
                 } else {
-                    FileHandle.standardOutput.write(Data("{\"smoke_ok\":true}\n".utf8))
+                    FileHandle.standardOutput.write(Data("{\"smoke_ok\":false}\n".utf8))
                 }
                 await DesktopBridge.shared.shutdown()
-                NSApp.terminate(nil)
+                if smokeOK {
+                    NSApp.terminate(nil)
+                } else {
+                    exit(1)
+                }
             }
         }
     }
