@@ -194,10 +194,43 @@ def copy_pruned_python_runtime(base: Path, runtime: Path, py_ver: str) -> None:
         "tcl*",
         "tk*",
         "itcl*",
-        "thread*",
+        "thread[0-9]*",
         "_tkinter*",
     )
     shutil.copytree(base / "lib", runtime / "lib", symlinks=False, ignore=stdlib_ignore)
+
+
+def verify_bundled_worker(runtime: Path, app_code_dir: Path, py_ver: str) -> None:
+    """Verify the pruned bundled Python runtime can boot cac_sign_desktop.py --serve."""
+    bundled_py = runtime / f"bin/python{py_ver}"
+    desktop_script = app_code_dir / "cac_sign_desktop.py"
+    with tempfile.TemporaryDirectory(prefix="cacsign-worker-check-") as check_support:
+        clean_env = {
+            "HOME": os.path.expanduser("~"),
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "LANG": "en_US.UTF-8",
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "CAC_SIGN_APP_SUPPORT": check_support,
+        }
+        proc = subprocess.run(
+            [str(bundled_py), "-I", "-B", str(desktop_script), "--serve"],
+            input='{"id": 1, "op": "diagnostics"}\n',
+            capture_output=True,
+            text=True,
+            env=clean_env,
+            timeout=30,
+        )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Bundled Python worker check failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError(f"Bundled Python worker produced no output (stderr: {proc.stderr.strip()})")
+    reply = json.loads(lines[0])
+    if not reply.get("ok") or not (reply.get("data") or {}).get("python_version"):
+        raise RuntimeError(f"Bundled Python worker diagnostics failed: {reply}")
 
 
 def sign_app_bundle(app: Path, resources_dir: Path, staging: Path, sign_identity: str, use_timestamp: bool) -> None:
@@ -304,6 +337,8 @@ def build_app(
         for mod in APP_MODULES:
             shutil.copyfile(ROOT / mod, app_code_dir / mod)
         shutil.copytree(ROOT / "profiles", app_code_dir / "profiles", dirs_exist_ok=True, ignore=ignore)
+
+        verify_bundled_worker(runtime, app_code_dir, py_ver)
 
         bin_dir = resources_dir / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)

@@ -107,6 +107,11 @@ if xcrun nm -u "$APP_EXEC" | grep -Eq 'LanguageModelError|GenerationOptionsV12sa
   fail "CACSign binary imports macOS 27-only FoundationModels symbols that fail on macOS 26.x."
 fi
 /usr/bin/codesign --verify --strict --deep "$APP_BUNDLE"
+SMOKE_SUPPORT="$STAGE/smoke-support"
+mkdir -p "$SMOKE_SUPPORT"
+chmod 700 "$SMOKE_SUPPORT"
+SMOKE_OUT="$(CAC_SIGN_APP_SUPPORT="$SMOKE_SUPPORT" "$APP_EXEC" --smoke-test)" || fail "Signed CACSign.app failed --smoke-test: ${SMOKE_OUT:-no output}"
+"$PYTHON_EXE" -c 'import json,sys; d=json.loads(sys.argv[1]); assert d.get("smoke_ok") and d.get("python_ok"), d' "$SMOKE_OUT" || fail "Signed CACSign.app --smoke-test did not report smoke_ok+python_ok: $SMOKE_OUT"
 APP_SHA="$(shasum -a 256 "$APP_EXEC" | awk '{print $1}')"
 VERSION="$("$PYTHON_EXE" -c 'import re,sys; m=re.search(r"^version\s*=\s*\"([^\"]+)\"", open(sys.argv[1]).read(), re.M); print(m.group(1) if m else "0.2.0")' "$SRC_EXPORT/pyproject.toml")"
 

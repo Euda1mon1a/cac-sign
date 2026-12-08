@@ -537,6 +537,18 @@ private struct CardDiagnosticsSettingsTab: View {
                     if let d = vm.diagnostics {
                         Text("Python \(d.python_version) • pyHanko \(d.pyhanko_version) • pikepdf \(d.pikepdf_version)")
                             .font(.caption.monospaced())
+                    } else if let err = vm.bannerError, !err.isEmpty {
+                        HStack(spacing: 8) {
+                            Text("Worker unavailable")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .help(err)
+                            Button("Retry") {
+                                Task { await vm.loadBootstrapState() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
                     } else {
                         Text("Loading…")
                             .font(.caption)

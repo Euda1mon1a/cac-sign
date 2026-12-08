@@ -649,6 +649,26 @@ def test_release_packaging_helpers_and_user_applications_fallback(tmp_path, monk
     ).stdout.strip()
     assert out_user == f"USER_APP_PY:{app_launcher} --help-stub"
 
+    # Verify copy_pruned_python_runtime preserves Python stdlib thread* modules while pruning Tcl thread3.*
+    fake_base = tmp_path / "fake-py"
+    (fake_base / "bin").mkdir(parents=True)
+    (fake_base / "bin" / "python3.12").write_text("#!/bin/sh\n", encoding="utf-8")
+    (fake_base / "lib" / "thread3.0.4").mkdir(parents=True)
+    (fake_base / "lib" / "thread3.0.4" / "pkgIndex.tcl").write_text("# tcl\n", encoding="utf-8")
+    (fake_base / "lib" / "tcl9.0").mkdir(parents=True)
+    (fake_base / "lib" / "python3.12" / "asyncio").mkdir(parents=True)
+    (fake_base / "lib" / "python3.12" / "concurrent" / "futures").mkdir(parents=True)
+    (fake_base / "lib" / "python3.12" / "threading.py").write_text("# stdlib threading\n", encoding="utf-8")
+    (fake_base / "lib" / "python3.12" / "asyncio" / "threads.py").write_text("# stdlib asyncio.threads\n", encoding="utf-8")
+    (fake_base / "lib" / "python3.12" / "concurrent" / "futures" / "thread.py").write_text("# stdlib futures.thread\n", encoding="utf-8")
+    pruned_runtime = tmp_path / "pruned-runtime"
+    builder.copy_pruned_python_runtime(fake_base, pruned_runtime, "3.12")
+    assert (pruned_runtime / "lib" / "python3.12" / "threading.py").is_file()
+    assert (pruned_runtime / "lib" / "python3.12" / "asyncio" / "threads.py").is_file()
+    assert (pruned_runtime / "lib" / "python3.12" / "concurrent" / "futures" / "thread.py").is_file()
+    assert not (pruned_runtime / "lib" / "thread3.0.4").exists()
+    assert not (pruned_runtime / "lib" / "tcl9.0").exists()
+
     # Verify package-macos.sh syntax, bash 3.2 set -u empty-array safety, and required argument guards
     pkg_script = os.path.join(ROOT, "scripts", "package-macos.sh")
     pkg_text = open(pkg_script, encoding="utf-8").read()

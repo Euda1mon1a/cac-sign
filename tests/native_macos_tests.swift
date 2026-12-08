@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 // Deterministic native test suite for Worker B modules:
 // Models, FileIntake, PatientClipboard, TokenMonitor, AdvisoryFillController, DesktopBridge, ServicesProvider, MakeIcon.
@@ -105,7 +106,7 @@ private enum SyntheticDER {
 
 // MARK: - Test Suites
 
-private func testFileIntake() throws {
+private func testFileIntake() async throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent("cacsign-intake-test-" + UUID().uuidString)
     try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -140,6 +141,25 @@ private func testFileIntake() throws {
         rejectedRemote = true
     }
     check(rejectedRemote, "Remote URL must throw IntakeError")
+
+    // Verify Finder file-url Data/file-reference URL decoding via FileIntake.fileURL(from:)
+    let dataPayload = pdfA.absoluteString.data(using: .utf8)!
+    let decodedFromData = FileIntake.fileURL(from: dataPayload)
+    check(decodedFromData?.standardizedFileURL.path == pdfA.standardizedFileURL.path, "Expected Data file URL to decode to alpha.pdf")
+    let dataWithNewline = (pdfA.absoluteString + "\n").data(using: .utf8)!
+    let decodedWithNewline = FileIntake.fileURL(from: dataWithNewline)
+    check(decodedWithNewline?.standardizedFileURL.path == pdfA.standardizedFileURL.path, "Expected whitespace-padded Data file URL to decode")
+    if let fileRefURL = (pdfA as NSURL).fileReferenceURL() {
+        let decodedRef = FileIntake.fileURL(from: fileRefURL)
+        check(decodedRef?.standardizedFileURL.path == pdfA.standardizedFileURL.path, "Expected file reference URL to resolve to POSIX path")
+    }
+    let dropProvider = NSItemProvider()
+    dropProvider.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .all) { completion in
+        completion(dataPayload, nil)
+        return nil
+    }
+    let resolvedDrops = await FileIntake.resolveDroppedURLs(from: [dropProvider])
+    check(resolvedDrops.map { $0.standardizedFileURL.path } == [pdfA.standardizedFileURL.path], "Expected resolveDroppedURLs to decode public.file-url Data provider")
 }
 
 private func testPatientClipboardAndSuggestions() {
@@ -634,7 +654,7 @@ struct NativeMacOSTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
 
-        try testFileIntake()
+        try await testFileIntake()
         testPatientClipboardAndSuggestions()
         testTokenMonitorAndCertRanking()
         try await testAdvisoryFillController()

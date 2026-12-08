@@ -23,6 +23,29 @@ public struct MainWindowView: View {
 
             Divider()
 
+            if let err = vm.bannerError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                    Text(err).font(.caption.weight(.medium)).lineLimit(3)
+                    Spacer()
+                    Button { vm.bannerError = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.9))
+            } else if let info = vm.bannerInfo {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                    Text(info).font(.caption).lineLimit(2)
+                    Spacer()
+                    Button { vm.bannerInfo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.12))
+            }
+
             HStack(spacing: 0) {
                 QueueSidebarView(vm: vm, isDropTargeted: $isDropTargeted)
                     .frame(width: 236)
@@ -88,12 +111,12 @@ public struct MainWindowView: View {
 
     private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
         guard !providers.isEmpty else { return false }
-        for provider in providers {
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                Task { @MainActor in
-                    await vm.openURLs([url])
-                }
+        Task { @MainActor in
+            let urls = await FileIntake.resolveDroppedURLs(from: providers)
+            if urls.isEmpty {
+                vm.bannerError = "Could not read dropped file URL. Try ⌘O Open Form… instead."
+            } else {
+                await vm.openURLs(urls)
             }
         }
         return true
@@ -557,29 +580,6 @@ private struct CenterDocumentPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let err = vm.bannerError {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.octagon.fill")
-                    Text(err).font(.caption.weight(.medium)).lineLimit(2)
-                    Spacer()
-                    Button { vm.bannerError = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.red.opacity(0.9))
-            } else if let info = vm.bannerInfo {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                    Text(info).font(.caption).lineLimit(2)
-                    Spacer()
-                    Button { vm.bannerInfo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.accentColor.opacity(0.12))
-            }
-
             if let blocked = session.inspected.blocked {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised.fill")
