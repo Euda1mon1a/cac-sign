@@ -416,12 +416,14 @@ public actor DesktopBridge {
         ack: Bool,
         reason: String?,
         opensc: Bool,
-        pin: String?
+        pin: String?,
+        mode: SignMode = .cac
     ) async throws -> CommitResult {
         try await request(
             op: "commit",
             params: [
                 "job_id": jobID,
+                "sign_with": mode.rawValue,
                 "ack": ack,
                 "reason": reason as Any? ?? NSNull(),
                 "opensc": opensc,
@@ -529,6 +531,20 @@ public actor DesktopBridge {
 
     public func diagnostics() async throws -> SystemDiagnostics {
         try await request(op: "diagnostics", params: [:])
+    }
+
+    // MARK: - Saved signature (ink)
+
+    public func inkStatus() async throws -> InkStatus {
+        try await request(op: "ink_status", params: [:])
+    }
+
+    public func inkSave(fromPDF url: URL) async throws -> InkStatus {
+        try await request(op: "ink_save", params: ["pdf_path": url.path])
+    }
+
+    public func inkRemove() async throws -> InkStatus {
+        try await request(op: "ink_remove", params: [:])
     }
 
     // MARK: - Helpers

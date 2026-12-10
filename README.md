@@ -153,6 +153,9 @@ DONE  Doe_BLS Renewal_signed.pdf  -- signed by SMITH.JOHN.A.0987654321, all 2 si
 | `cac-sign form.pdf --set "Date=14 OCT 2026" --set "Approve=yes"` | Fills fields, then signs the only empty signature field. |
 | `cac-sign form.pdf --field "Supervisor Signature"` | Picks a signature field when there are several. |
 | `cac-sign memo.pdf --place 1:400,60,580,95` | No signature field: adds one (page:x1,y1,x2,y2 in points from the bottom-left), then signs. |
+| `cac-sign --save-ink signed-in-preview.pdf` | Saves the signature you drew in Preview (only the drawing) for `--ink`. |
+| `cac-sign form.pdf --ink` | Signs with that saved signature instead of a CAC: a picture, not a digital signature. No card or PIN. |
+| `cac-sign signed-in-preview.pdf --wet-to-cac` | You signed it in Preview (Markup > Sign): CAC-signs it where you drew, with the drawing as the signature's picture. |
 | `cac-sign form.pdf --dry-run` | Shows the plan and stops. |
 | `cac-sign form.pdf --no-sign --set ...` | Fills only, writing `..._filled.pdf`. |
 | `cac-sign file.pdf --verify` | Checks every signature: intact, signer trusted on this Mac, later changes only form filling. Exits 1 if one fails. |
@@ -165,6 +168,33 @@ signing key needs the PIN for every signature, so macOS asks once per file;
 `--opensc` instead takes one PIN in Terminal for the whole batch (needs
 `brew install opensc`). A cancelled or refused PIN stops the batch rather than
 asking again, because the card locks after three wrong PINs.
+
+### Ink or CAC: you choose
+
+In CACSign.app the review sheet has **Sign with Ink** and **Sign with CAC** side by
+side. Sign with CAC is greyed out until a card is ready ("Insert your CAC to
+digitally sign"); Sign with Ink until a signature is saved (Settings › Signature ›
+Import from a PDF Signed in Preview). Ink adds your signature as a print-visible
+stamp in one appended update, so an earlier CAC signature on the form stays intact;
+the same checks run (readers agree, looks like what you reviewed, signing log).
+An ink signature is a picture: anyone can copy it, and nothing proves who placed it.
+Use the CAC where a digital signature is expected.
+
+### Signed in Preview? `--wet-to-cac`
+
+Preview's **Markup > Sign** puts a picture of your signature on the page. It is not
+a digital signature, and Preview's saved file is one this tool's reader check
+refuses. `--wet-to-cac` makes a clean private copy, takes the drawing out of the
+page, and CAC-signs at that spot with the drawing as the signature's picture and
+"Digitally signed by ... / Date" in a small band under it. Text boxes you typed in
+Preview are drawn into the page. The output is `..._signed.pdf`; the original is
+unchanged.
+
+It refuses a file that already has a digital signature (the clean copy would break
+it), a form with fields (they would be flattened; sign it the usual way), a rotated
+page, an annotation that shows differently on screen and on paper, and a clean copy
+that does not look like what Preview shows. The usual reader checks and
+verification then run on the clean copy.
 
 ## Profiles: forms you sign often
 

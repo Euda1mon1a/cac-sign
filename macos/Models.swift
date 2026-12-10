@@ -445,6 +445,24 @@ public struct SystemDiagnostics: Codable, Equatable, Sendable {
     public let app_support_path: String
 }
 
+/// How the reviewed document is signed: a CAC digital signature, or the saved
+/// signature picture ("ink") for when there is no card or the form wants ink.
+public enum SignMode: String, Codable, Sendable {
+    case cac
+    case ink
+}
+
+/// The saved signature lifted from a PDF signed in Preview (`ink_status` / `ink_save`).
+public struct InkStatus: Codable, Equatable, Sendable {
+    public let saved: Bool
+    public let width: Double?
+    public let height: Double?
+    public let png_base64: String?
+    public let text: String?
+
+    public var pngData: Data? { png_base64.flatMap { Data(base64Encoded: $0) } }
+}
+
 // MARK: - Native Runtime & UI Domain Models
 
 public struct CACCertificateInfo: Equatable, Identifiable, Sendable {

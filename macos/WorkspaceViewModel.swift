@@ -143,6 +143,7 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var profiles: [FormProfileSpec] = []
     @Published public var ledger: [LedgerRecord] = []
     @Published public var diagnostics: SystemDiagnostics?
+    @Published public var inkStatus: InkStatus?
     @Published public var patientContext: PatientContext?
 
     @Published public var activeTool: CanvasTool = .select
@@ -652,7 +653,25 @@ public final class WorkspaceViewModel: ObservableObject {
         }
     }
 
-    public func confirmAndCommitSign() async {
+    public func refreshInkStatus() async {
+        inkStatus = try? await DesktopBridge.shared.inkStatus()
+    }
+
+    public func saveInk(fromPDF url: URL) async {
+        do {
+            let st = try await DesktopBridge.shared.inkSave(fromPDF: url)
+            inkStatus = st
+            if st.saved && (st.text ?? "").hasPrefix("Saved") { bannerInfo = st.text } else { bannerError = st.text }
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    public func removeInk() async {
+        inkStatus = try? await DesktopBridge.shared.inkRemove()
+    }
+
+    public func confirmAndCommitSign(mode: SignMode = .cac) async {
         guard let prep = activePrepareResult, let jobID = prep.job_id else { return }
         if prep.needs_ack == true && !ackChecked {
             bannerError = "Please acknowledge the flagged changes and warnings before signing."
@@ -661,7 +680,7 @@ public final class WorkspaceViewModel: ObservableObject {
 
         bannerError = nil
         isBusy = true
-        busyMessage = "Waiting for CAC smart-card signature…"
+        busyMessage = mode == .ink ? "Signing with your saved signature…" : "Waiting for CAC smart-card signature…"
         defer { isBusy = false; busyMessage = nil }
 
         await autosaveSignerFieldsIfChanged()
@@ -673,8 +692,9 @@ public final class WorkspaceViewModel: ObservableObject {
                 jobID: jobID,
                 ack: ackChecked,
                 reason: trimmedReason.isEmpty ? nil : trimmedReason,
-                opensc: openscEnabled,
-                pin: pinArg
+                opensc: mode == .ink ? false : openscEnabled,
+                pin: mode == .ink ? nil : pinArg,
+                mode: mode
             )
             if res.signed {
                 if let idx = currentSessionIndex {
