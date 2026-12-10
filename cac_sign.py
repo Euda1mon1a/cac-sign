@@ -445,6 +445,7 @@ class Plan:
         self.notes = []
         self.ink = None          # drawn-signature picture for the stamp (--wet-to-cac)
         self.source = path       # the file the user named (the snapshot's original, for --wet-to-cac)
+        self.source_sha256 = None  # --wet-to-cac: hash of the one read the snapshot was made from
 
 
 def parse_place(spec):
@@ -606,7 +607,7 @@ def _wet_plan(path, args, profiles, identity, wets):
     a.place = f"{wet.page + 1}:{x0},{max(0.0, y0 - INK_TEXT_BAND)},{x1},{y1}"
     a.out, a.profile = args.out or f"{stem}{args.suffix}.pdf", "none"
     plan = make_plan(wet.snapshot, a, profiles, identity)
-    plan.source, plan.ink = path, wet.ink
+    plan.source, plan.ink, plan.source_sha256 = path, wet.ink, wet.source_sha256
     plan.notes.insert(0, "Preview signature: drawing becomes the CAC signature's picture; text boxes drawn into the page")
     return plan
 
@@ -680,7 +681,7 @@ def execute(plan, signer, reason):
     from pyhanko.sign import fields as sigfields, signers as _s
     import tempfile
     d, base = os.path.split(plan.out)
-    in_sha = file_sha256(plan.source)
+    in_sha = plan.source_sha256 or file_sha256(plan.path)
     # A random name, created exclusively and written through its descriptor, so a symlink planted
     # at a predictable name cannot redirect the write.
     fd, tmp = tempfile.mkstemp(dir=d or ".", prefix=f".{base}.", suffix=".partial")

@@ -17,7 +17,7 @@ that is hidden, screen-only or print-only (flattening would change what was seen
 The snapshot then goes through the normal gate, signing and verification.
 """
 from __future__ import annotations
-import os, tempfile
+import hashlib, os, tempfile
 
 import pikepdf
 
@@ -32,27 +32,36 @@ class NotConvertible(ValueError):
 class Wet:
     def __init__(self, snapshot, ink, page, rect, folder):
         self.snapshot, self.ink, self.page, self.rect, self.folder = snapshot, ink, page, rect, folder
+        self.original = None      # private copy of the bytes read, once, from the user's file
+        self.source_sha256 = None  # their hash: the ledger's input, never a re-read of the path
 
     def cleanup(self):
-        for p in (self.snapshot, self.ink):
+        for p in (self.snapshot, self.ink, self.original):
             if p and os.path.exists(p):
                 os.remove(p)
         if os.path.isdir(self.folder):
             os.rmdir(self.folder)
 
 
-def _ft(annot):
+def _inherited(annot, key):
+    """`key` from the annotation or the nearest field above it (fields inherit /FT and /V)."""
     node, depth = annot, 0
-    while node is not None and depth < 32:
-        if "/FT" in node:
-            return node.FT
+    while isinstance(node, pikepdf.Dictionary) and depth < 32:
+        if key in node:
+            return node[key]
         node, depth = node.get("/Parent"), depth + 1
+    if depth >= 32:
+        raise NotConvertible("its form fields nest too deeply to check")
     return None
+
+
+def _ft(annot):
+    return _inherited(annot, "/FT")
 
 
 def _drawn(annot):
     """A Preview-style drawn signature: a signature widget with an appearance and no value."""
-    return (annot.get("/Subtype") == "/Widget" and _ft(annot) == "/Sig" and "/V" not in annot
+    return (annot.get("/Subtype") == "/Widget" and _ft(annot) == "/Sig" and _inherited(annot, "/V") is None
             and isinstance(annot.get("/AP", {}).get("/N"), pikepdf.Stream))
 
 
@@ -61,6 +70,8 @@ def _check(pdf):
     acro = pdf.Root.get("/AcroForm")
     if acro is not None and len(acro.get("/Fields", [])):
         raise NotConvertible("it has form fields; sign it normally (this rewrite would flatten them)")
+    if acro is not None and int(acro.get("/SigFlags", 0)) & 2:  # SignaturesExist, with no fields left to show it
+        raise NotConvertible("it says it carries a digital signature, which a rewrite would break")
     found = []
     for pi, page in enumerate(pdf.pages):
         if int(page.obj.get("/Rotate", 0)) % 360:
@@ -68,7 +79,7 @@ def _check(pdf):
         for a in page.obj.get("/Annots", []):
             if not isinstance(a, pikepdf.Dictionary):
                 raise NotConvertible(f"page {pi + 1} has a malformed annotation")
-            if _ft(a) == "/Sig" and "/V" in a:
+            if _ft(a) == "/Sig" and _inherited(a, "/V") is not None:
                 raise NotConvertible("it already carries a digital signature, which a rewrite would break")
             if _drawn(a):
                 found.append((pi, a))
@@ -207,12 +218,28 @@ def _looks_the_same(original, snapshot, sig_page, rect, scale=1.0):
 
 def prepare(path):
     """Make the private snapshot and ink picture for `path`. The caller must call .cleanup()."""
+    from cac_signing import verify_signatures
     folder = tempfile.mkdtemp(prefix="cac-sign-wet-")  # 0700
     snap, ink = os.path.join(folder, "snapshot.pdf"), os.path.join(folder, "ink.pdf")
     wet = Wet(None, None, None, None, folder)
     try:
+        # One read: the hash, the snapshot and the Preview comparison all come from these bytes,
+        # so a file swapped on disk mid-run is neither signed nor logged as the input.
+        with open(path, "rb") as f:
+            data = f.read()
+        wet.source_sha256 = hashlib.sha256(data).hexdigest()
+        wet.original = os.path.join(folder, "original.pdf")
+        fd = os.open(wet.original, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         try:
-            pdf = pikepdf.open(path)
+            has_sigs = bool(verify_signatures(wet.original))
+        except Exception:
+            has_sigs = False  # pyHanko could not read it; the pikepdf checks below still apply
+        if has_sigs:
+            raise NotConvertible("it already carries a digital signature, which a rewrite would break")
+        try:
+            pdf = pikepdf.open(wet.original)
         except pikepdf.PasswordError:
             raise NotConvertible("it is password-protected")
         with pdf:
@@ -232,7 +259,7 @@ def prepare(path):
             wet.snapshot = snap
             _save(pdf, snap)
         wet.page, wet.rect = pi, rect
-        bad = _looks_the_same(path, snap, pi, rect)
+        bad = _looks_the_same(wet.original, snap, pi, rect)
         if bad is not None:
             raise NotConvertible(f"the clean copy of page {bad + 1} does not look like what Preview shows")
         return wet

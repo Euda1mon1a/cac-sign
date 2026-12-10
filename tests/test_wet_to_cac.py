@@ -117,3 +117,38 @@ def test_refuses_digitally_signed_or_form_pdfs(tmp_path, certs):
 def test_wet_to_cac_rejects_conflicting_options(tmp_path):
     with pytest.raises(SystemExit):
         run(preview_signed(tmp_path), "--wet-to-cac", "--place", "1:1,1,50,50")
+
+
+def test_refuses_a_signature_value_inherited_from_a_parent_field(tmp_path):
+    """A kid widget with no /V of its own still belongs to a signed field."""
+    src = preview_signed(tmp_path)
+    out = tmp_path / "inherited.pdf"
+    with pikepdf.open(src) as pdf:
+        parent = pdf.make_indirect(pikepdf.Dictionary(FT=pikepdf.Name.Sig, T="Signed",
+                                                      V=pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.Sig))))
+        kid = _marker(pdf, (300, 300, 400, 330))
+        del kid["/FT"]
+        kid.Parent = parent
+        parent.Kids = pikepdf.Array([kid])
+        pdf.pages[0].obj.Annots.append(kid)
+        pdf.save(out)
+    with pytest.raises(wet_to_cac.NotConvertible, match="digital signature"):
+        wet_to_cac.prepare(str(out))
+
+
+def test_ledger_records_the_bytes_that_were_signed_not_a_later_read(tmp_path, certs, monkeypatch):
+    import hashlib, json
+    src = preview_signed(tmp_path)
+    want = hashlib.sha256(src.read_bytes()).hexdigest()
+    real_prepare = wet_to_cac.prepare
+
+    def prepare_then_swap(path):
+        wet = real_prepare(path)
+        with open(path, "ab") as f:  # the file changes on disk after the one read
+            f.write(b"\n% swapped\n")
+        return wet
+    monkeypatch.setattr(wet_to_cac, "prepare", prepare_then_swap)
+    assert run(src, "--wet-to-cac", "--p12", certs["supervisor"], "--p12-pass", "test") == 0
+    import cac_sign
+    entry = json.loads(open(cac_sign.LEDGER).read().splitlines()[-1])
+    assert entry["input_sha256"] == want

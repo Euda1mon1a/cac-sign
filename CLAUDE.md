@@ -114,8 +114,13 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
   snapshot through the normal CG render, masked at the signature box; any
   difference refuses. The snapshot then passes the normal gate, so `--force` is not
   needed and should not be used.
-- `Plan.source` is the user's file (names, ledger input hash); `Plan.path` is the
-  snapshot that is signed. `main` cleans every snapshot folder in `finally`.
+- `prepare` reads the user's file **once** into the private folder; its hash
+  (`Plan.source_sha256`, the ledger's input), the snapshot and the PDFKit comparison
+  all come from those bytes, so a file swapped mid-run is neither signed nor logged.
+  A signature is detected by pyHanko's enumeration and by `/V` inherited through
+  `/Parent` (a kid widget has none of its own), and by `/SigFlags` SignaturesExist.
+- `Plan.source` is the user's file (names only); `Plan.path` is the snapshot that is
+  signed. `main` cleans every snapshot folder in `finally`.
 
 ### PDF signing invariants
 
