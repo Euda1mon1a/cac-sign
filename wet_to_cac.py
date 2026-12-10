@@ -266,3 +266,57 @@ def prepare(path):
     except BaseException:
         wet.cleanup()
         raise
+
+
+# ---------- a saved signature for signing without a CAC ("ink") ----------
+
+INK_FILE = "signature-ink.pdf"  # in Application Support; a one-page PDF of the drawing, 0600
+
+
+def ink_path(app_support):
+    return os.path.join(app_support, INK_FILE)
+
+
+def lift_ink(path, dest):
+    """Save the drawn signature in a PDF signed in Preview as a one-page PDF at `dest` (0600, replaced).
+
+    Only the drawing is taken; nothing else in the file is used or kept.
+    """
+    try:
+        pdf = pikepdf.open(path)
+    except pikepdf.PasswordError:
+        raise NotConvertible("it is password-protected")
+    with pdf:
+        found = [(pi, a) for pi, page in enumerate(pdf.pages) for a in page.obj.get("/Annots", [])
+                 if isinstance(a, pikepdf.Dictionary) and _drawn(a)]
+        if len(found) != 1:
+            raise NotConvertible("no drawn signature found (sign it in Preview first: Markup > Sign)" if not found
+                                 else f"it has {len(found)} drawn signatures; use a file with exactly one")
+        pi, annot = found[0]
+        folder = os.path.dirname(os.path.abspath(dest))
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        tmp = os.path.join(folder, f".{INK_FILE}.{os.getpid()}.partial")
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        try:
+            if annot.AP.N.read_bytes().strip(b" \t\r\n") in (b"", b"q Q"):
+                _ink_from_page(pdf, pdf.pages[pi], annot.Rect, tmp)
+            else:
+                _ink_pdf(annot.AP.N, annot.Rect, tmp)
+            os.replace(tmp, dest)
+        finally:
+            if os.path.lexists(tmp):
+                os.remove(tmp)
+    return dest
+
+
+def ink_size(path):
+    """(width, height) in points of a saved ink PDF, or None if it is missing or unreadable."""
+    try:
+        with pikepdf.open(path) as pdf:
+            if len(pdf.pages) != 1:
+                return None
+            x0, y0, x1, y1 = (float(v) for v in pdf.pages[0].mediabox)
+            return (x1 - x0, y1 - y0) if x1 > x0 and y1 > y0 else None
+    except Exception:
+        return None

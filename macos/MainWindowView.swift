@@ -72,6 +72,7 @@ public struct MainWindowView: View {
         .sheet(isPresented: $vm.showPreSignSheet) {
             if let prep = vm.activePrepareResult {
                 PreSignReviewSheet(vm: vm, prep: prep)
+                    .task { await vm.refreshInkStatus() }
             }
         }
         .sheet(isPresented: $vm.showProfileBuilderSheet) {
@@ -870,17 +871,54 @@ private struct InspectorFieldRow: View {
 
 // MARK: - Pre-Sign Review & Confirm Sheet
 
+/// Tooltip that still shows when the button is greyed out: macOS shows no tooltip on a
+/// disabled control, so while blocked a clear hit-testable overlay carries the reason.
+private struct BlockedHelp: ViewModifier {
+    let reason: String?
+    let enabledHelp: String
+
+    func body(content: Content) -> some View {
+        content
+            .help(enabledHelp)
+            .overlay {
+                if let reason {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .help(reason)
+                        .accessibilityLabel(reason)
+                }
+            }
+    }
+}
+
 private struct PreSignReviewSheet: View {
     @ObservedObject var vm: WorkspaceViewModel
+    @ObservedObject private var tokenMonitor = TokenMonitor.shared
     let prep: PrepareResult
+
+    /// Why "Sign with CAC" is unavailable, or nil when a card can sign.
+    private var cacBlockedReason: String? {
+        switch tokenMonitor.status.readiness {
+        case .noCard: return "Insert your CAC to digitally sign"
+        case .error(let msg): return msg
+        case .ready, .expiringSoon, .untrustedRoots: return nil
+        }
+    }
+
+    /// Why "Sign with Ink" is unavailable, or nil when a saved signature exists.
+    private var inkBlockedReason: String? {
+        (vm.inkStatus?.saved ?? false) ? nil : "Save your signature first: Settings › Signature"
+    }
+
+    private var ackMissing: Bool { (prep.needs_ack ?? false) && !vm.ackChecked }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("Review Staged PDF Before CAC Signature", systemImage: "checkmark.shield.fill")
+                    Label("Review Before Signing", systemImage: "checkmark.shield.fill")
                         .font(.title3.weight(.semibold))
-                    Text("What you see below is the exact private snapshot that will be cryptographically hashed and signed.")
+                    Text("What you see below is the exact private snapshot that will be signed, with your CAC or your saved signature.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -920,13 +958,25 @@ private struct PreSignReviewSheet: View {
                 }
 
                 Button {
-                    Task { await vm.confirmAndCommitSign() }
+                    Task { await vm.confirmAndCommitSign(mode: .ink) }
+                } label: {
+                    Label("Sign with Ink", systemImage: "pencil.and.scribble")
+                }
+                .buttonStyle(.bordered)
+                .disabled(inkBlockedReason != nil || ackMissing || vm.isBusy)
+                .modifier(BlockedHelp(reason: inkBlockedReason,
+                                      enabledHelp: "Stamp your saved signature. A picture, not a digital signature; no CAC needed."))
+
+                Button {
+                    Task { await vm.confirmAndCommitSign(mode: .cac) }
                 } label: {
                     Label("Sign with CAC", systemImage: "signature")
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(((prep.needs_ack ?? false) && !vm.ackChecked) || vm.isBusy)
+                .disabled(cacBlockedReason != nil || ackMissing || vm.isBusy)
+                .modifier(BlockedHelp(reason: cacBlockedReason,
+                                      enabledHelp: "Digitally sign with your CAC. macOS asks for your PIN."))
                 .keyboardShortcut(.defaultAction)
             }
             .padding(14)

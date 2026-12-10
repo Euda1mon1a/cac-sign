@@ -4,6 +4,12 @@
 
 ### Added
 
+- Sign with ink or CAC. `--save-ink` keeps the drawn signature from a PDF signed in
+  Preview (0600, Application Support); `--ink` stamps it in the signature box in one
+  incremental update, with the usual reader, revision and visual checks and a ledger
+  line. CACSign.app: **Sign with Ink** and **Sign with CAC** on the review sheet, each
+  greyed out with a hover reason ("Insert your CAC to digitally sign"), and a
+  Settings › Signature tab to import or remove the saved signature.
 - `--wet-to-cac`: CAC-sign a PDF signed in Preview (Markup > Sign) at the drawn
   signature, with the drawing as the signature's picture. A private clean copy
   replaces Preview's save (which the reader gate refuses); Preview text boxes are

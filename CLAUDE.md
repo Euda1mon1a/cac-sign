@@ -122,6 +122,21 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
 - `Plan.source` is the user's file (names only); `Plan.path` is the snapshot that is
   signed. `main` cleans every snapshot folder in `finally`.
 
+### Ink signing (`--ink`, `--save-ink`)
+
+- `lift_ink` saves only the drawing (one-page PDF, 0600, `wet_to_cac.INK_FILE` in
+  `APP_SUPPORT`), written through a `.partial` and `os.replace`.
+- `--ink` reuses the whole plan: the reader gate, fills, `audit_last_revision`
+  (page index from `_add_ink_stamp`) and the review page's visual diff. The ink goes
+  in as a `/Stamp` with `/F 4` and an appearance that imports the ink page, in one
+  incremental update, so earlier signatures stay intact; no signature field is
+  created or filled. `/Contents` says it is not a digital signature. The ledger's
+  signer is "saved ink (no CAC)". `--ink` refuses CAC options.
+- Worker: `ink_status` / `ink_save` / `ink_remove`; commit with `sign_with: "ink"`
+  (prepare's `mode` already means field/place). App: the sheet's two buttons gate on
+  `TokenMonitor` readiness and `InkStatus.saved`; `BlockedHelp` puts the reason on a
+  clear overlay because macOS shows no tooltip on a disabled control.
+
 ### PDF signing invariants
 
 - **Incremental only.** Fills and the signature go in one appended revision through

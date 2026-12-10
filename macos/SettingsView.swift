@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct SettingsView: View {
     @ObservedObject public var vm: WorkspaceViewModel
@@ -21,6 +22,11 @@ public struct SettingsView: View {
                     Label("Form Profiles", systemImage: "doc.badge.gearshape")
                 }
 
+            SignatureInkSettingsTab(vm: vm)
+                .tabItem {
+                    Label("Signature", systemImage: "pencil.and.scribble")
+                }
+
             SigningHistorySettingsTab(vm: vm)
                 .tabItem {
                     Label("Signing History", systemImage: "clock.badge.checkmark")
@@ -40,6 +46,54 @@ public struct SettingsView: View {
 
 extension VerifyResult: Identifiable {
     public var id: String { "\(file)|\(signatures.count)|\(reader_problems.count)" }
+}
+
+// MARK: - Signature (saved ink, for signing without a CAC)
+
+private struct SignatureInkSettingsTab: View {
+    @ObservedObject var vm: WorkspaceViewModel
+
+    var body: some View {
+        Form {
+            Section("Saved Signature") {
+                if let st = vm.inkStatus, st.saved, let data = st.pngData, let img = NSImage(data: data) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: 320, maxHeight: 110)
+                        .padding(8)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    Text("Used by Sign with Ink: a picture of your signature, not a digital signature. "
+                         + "Kept only on this Mac (0600) in Application Support.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("No saved signature. Sign any PDF in Preview (Markup › Sign), save it, then import it here.")
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("Import from a PDF Signed in Preview…") { chooseAndImport() }
+                    if vm.inkStatus?.saved ?? false {
+                        Button("Remove", role: .destructive) { Task { await vm.removeInk() } }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task { await vm.refreshInkStatus() }
+    }
+
+    private func chooseAndImport() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a PDF you signed in Preview. Only the drawn signature is kept."
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await vm.saveInk(fromPDF: url) }
+        }
+    }
 }
 
 // MARK: - Tab 1: Signer Personas

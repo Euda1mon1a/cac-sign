@@ -446,6 +446,8 @@ class Plan:
         self.ink = None          # drawn-signature picture for the stamp (--wet-to-cac)
         self.source = path       # the file the user named (the snapshot's original, for --wet-to-cac)
         self.source_sha256 = None  # --wet-to-cac: hash of the one read the snapshot was made from
+        self.ink_sign = None     # --ink: path of the saved signature drawn instead of a CAC signature
+        self.ink_page = None
 
 
 def parse_place(spec):
@@ -585,7 +587,11 @@ def describe(plan):
         lines.append("    will fill:  " + ";  ".join(f"{n} = {v}" for n, v, _ in plan.fills))
     if plan.sign_field:
         where = f" (new field on page {plan.place[0] + 1})" if plan.place else ""
-        lines.append(f"    will sign:  {plan.sign_field}{where}")
+        if plan.ink_sign:
+            where = f" (on page {plan.place[0] + 1})" if plan.place else ""
+            lines.append(f"    will sign:  with your saved ink{where}" + ("" if plan.place else f" over {plan.sign_field}"))
+        else:
+            lines.append(f"    will sign:  {plan.sign_field}{where}")
     lines.append(f"    output:     {plan.out}")
     return lines
 
@@ -610,6 +616,61 @@ def _wet_plan(path, args, profiles, identity, wets):
     plan.source, plan.ink, plan.source_sha256 = path, wet.ink, wet.source_sha256
     plan.notes.insert(0, "Preview signature: drawing becomes the CAC signature's picture; text boxes drawn into the page")
     return plan
+
+
+def _ink_target(w, plan):
+    """(page index, page ref, rect) where saved ink goes: the --place box, or the signature field's widget."""
+    from pyhanko.pdf_utils import generic as g
+    if plan.place:
+        pi, rect = plan.place
+        return pi, w.find_page_for_modification(pi)[0], rect
+    acro = w.root["/AcroForm"]
+    wref = walk_fields(acro)[plan.sign_field].widgets[0]
+    wkey = (wref.idnum, wref.generation) if hasattr(wref, "idnum") else None
+    for pi in range(int(w.root["/Pages"]["/Count"])):
+        pref = w.find_page_for_modification(pi)[0]
+        for a in pref.get_object().get("/Annots", g.ArrayObject()):
+            if isinstance(a, g.IndirectObject) and (a.idnum, a.generation) == wkey:
+                rect = [float(v) for v in wref.get_object()["/Rect"]]
+                return pi, pref, (min(rect[0], rect[2]), min(rect[1], rect[3]), max(rect[0], rect[2]), max(rect[1], rect[3]))
+    raise ValueError(f"the signature field {plan.sign_field} is on no page")
+
+
+def _add_ink_stamp(w, plan, ink):
+    """Draw the saved signature as a print-visible stamp in the target box (one incremental update)."""
+    from pyhanko.pdf_utils import generic as g
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    from wet_to_cac import ink_size
+    size = ink_size(ink)
+    if not size:
+        raise ValueError("the saved signature cannot be read; save it again (--save-ink)")
+    pi, pref, (x0, y0, x1, y1) = _ink_target(w, plan)
+    bw, bh = x1 - x0, y1 - y0
+    s = min(bw / size[0], bh / size[1])
+    tx, ty = (bw - size[0] * s) / 2, (bh - size[1] * s) / 2
+    with open(ink, "rb") as f:
+        xo = w.import_page_as_xobject(PdfFileReader(f, strict=False), 0)
+    n = lambda v: g.FloatObject(round(v, 4))
+    ap = g.StreamObject({g.NameObject("/Type"): g.NameObject("/XObject"), g.NameObject("/Subtype"): g.NameObject("/Form"),
+                         g.NameObject("/BBox"): g.ArrayObject([n(0), n(0), n(bw), n(bh)]),
+                         g.NameObject("/Resources"): g.DictionaryObject({g.NameObject("/XObject"): g.DictionaryObject(
+                             {g.NameObject("/Ink"): xo})})},
+                        stream_data=f"q {s:.6f} 0 0 {s:.6f} {tx:.4f} {ty:.4f} cm /Ink Do Q".encode())
+    annot = w.add_object(g.DictionaryObject({
+        g.NameObject("/Type"): g.NameObject("/Annot"), g.NameObject("/Subtype"): g.NameObject("/Stamp"),
+        g.NameObject("/Rect"): g.ArrayObject([n(x0), n(y0), n(x1), n(y1)]), g.NameObject("/F"): g.NumberObject(4),
+        g.NameObject("/P"): pref, g.NameObject("/AP"): g.DictionaryObject({g.NameObject("/N"): w.add_object(ap)}),
+        g.NameObject("/Contents"): g.TextStringObject("Signed with saved ink (not a digital signature)")}))
+    page = pref.get_object()
+    if "/Annots" in page:
+        arr = page["/Annots"]
+        arr.append(annot)
+        raw = page.raw_get("/Annots")
+        w.update_container(raw if isinstance(raw, g.IndirectObject) else page)
+    else:
+        page[g.NameObject("/Annots")] = g.ArrayObject([annot])
+        w.update_container(page)
+    return pi
 
 
 # ---------- doing it ----------
@@ -699,9 +760,12 @@ def execute(plan, signer, reason):
                 for name, value, _ in plan.fills:
                     set_field(w, acro, fields[name], value, cache)
             spec = None
-            if plan.place:
+            if plan.place and not plan.ink_sign:
                 spec = sigfields.SigFieldSpec(sig_field_name=plan.sign_field, box=plan.place[1], on_page=plan.place[0])
-            if signer is None:
+            if plan.ink_sign:  # saved ink instead of a CAC: a stamp, no cryptographic signature
+                plan.ink_page = _add_ink_stamp(w, plan, plan.ink_sign)
+                w.write(outf)
+            elif signer is None:
                 if spec:
                     sigfields.append_signature_field(w, spec)
                 w.write(outf)
@@ -720,14 +784,14 @@ def execute(plan, signer, reason):
     # (make_plan), and this revision's own changes are checked by audit_last_revision,
     # which unlike pyHanko accepts radio-button fills.
     problems = [f'{s["field"]}: {s["detail"]}' for s in result if not (s["intact"] and s["valid"])]
-    if signer is not None:
+    if signer is not None and not plan.ink_sign:
         new = [s for s in result if s["field"] == plan.sign_field]
         if not new:
             problems.append(f"{plan.sign_field}: new signature not found in output")
         elif new[0]["coverage"] != "ENTIRE_FILE":
             problems.append(f"{plan.sign_field}: new signature does not cover the whole file ({new[0]['coverage']})")
     stray = audit_last_revision(tmp, [n for n, _, _ in plan.fills] + ([plan.sign_field] if plan.sign_field else []),
-                                plan.place[0] if plan.place else None)
+                                plan.ink_page if plan.ink_sign else plan.place[0] if plan.place else None)
     if stray:
         problems.append("update touched objects it should not have: " + ", ".join(stray))
     if problems:
@@ -735,13 +799,13 @@ def execute(plan, signer, reason):
         os.replace(tmp, failed)
         return False, problems, failed
     os.replace(tmp, plan.out)
-    if signer is not None:
-        new = [s for s in result if s["field"] == plan.sign_field]
+    if signer is not None or plan.ink_sign:
+        new = [s for s in result if s["field"] == plan.sign_field and not plan.ink_sign]
         try:
             ledger_record({"when": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                            "input_sha256": in_sha, "output": os.path.abspath(plan.out),
                            "output_sha256": file_sha256(plan.out), "field": plan.sign_field,
-                           "signer": new[0]["signer"] if new else "?"})
+                           "signer": "saved ink (no CAC)" if plan.ink_sign else new[0]["signer"] if new else "?"})
         except OSError as e:  # the signature is done and verified; the log is a convenience
             plan.notes.append(f"could not write the signing log ({e})")
             plan.ledger_error = str(e)
@@ -786,6 +850,11 @@ def main(argv=None):
     ap.add_argument("--field", help="Signature field to sign (default: profile's, or the only empty one).")
     ap.add_argument("--place", metavar="PAGE:X1,Y1,X2,Y2", help="Create a new signature field there, then sign it.")
     ap.add_argument("--profile", help='Force a profile id from profiles/, or "none".')
+    ap.add_argument("--ink", action="store_true",
+                    help="Sign with your saved signature (see --save-ink) instead of a CAC: a picture of your "
+                         "signature, not a digital signature. No card or PIN needed.")
+    ap.add_argument("--save-ink", metavar="PREVIEW_SIGNED.pdf",
+                    help="Save the signature you drew in Preview (Markup > Sign) on this PDF for --ink, then exit.")
     ap.add_argument("--wet-to-cac", action="store_true",
                     help="The PDF was signed in Preview (Markup > Sign): CAC-sign it where you drew, using the "
                          "drawing as the signature's picture. Preview's text boxes are drawn into the page.")
@@ -819,6 +888,23 @@ def main(argv=None):
         args.suffix = "_filled" if args.no_sign else "_signed"
 
     use_pkcs11 = args.opensc or args.pkcs11_lib or sys.platform != "darwin"
+    from wet_to_cac import NotConvertible, ink_path, ink_size, lift_ink
+    if args.save_ink:
+        try:
+            lift_ink(args.save_ink, ink_path(APP_SUPPORT))
+        except (NotConvertible, OSError) as e:
+            say(f"Could not save a signature from {os.path.basename(args.save_ink)}: {e}")
+            return 1
+        say(f"Saved your signature from {os.path.basename(args.save_ink)}. Sign without a CAC with --ink.")
+        return 0
+    if args.ink:
+        clash = [n for n, v in (("--wet-to-cac", args.wet_to_cac), ("--no-sign", args.no_sign), ("--p12", args.p12),
+                                ("--opensc", args.opensc)) if v]
+        if clash:
+            ap.error("--ink signs without a CAC; drop " + ", ".join(clash))
+        if not ink_size(ink_path(APP_SUPPORT)):
+            ap.error("no saved signature yet: sign any PDF in Preview (Markup > Sign), then run "
+                     "cac-sign --save-ink that.pdf")
     if args.history:
         entries = newest_first(ledger_entries())
         if not entries:
@@ -897,7 +983,11 @@ def main(argv=None):
             if args.wet_to_cac:
                 plans.append(_wet_plan(p, args, profiles, identity, wets))
                 continue
-            plans.append(make_plan(p, args, profiles, identity))
+            pl = make_plan(p, args, profiles, identity)
+            if args.ink and not pl.skip:
+                pl.ink_sign = ink_path(APP_SUPPORT)
+                pl.notes.append("with your saved ink: a picture of your signature, not a digital signature (no CAC)")
+            plans.append(pl)
         except Exception as e:
             pl = Plan(p)
             pl.skip = f"could not read it ({type(e).__name__}: {e})"
@@ -922,7 +1012,7 @@ def _run(args, plans, todo, use_pkcs11):
         return 0 if todo else 1  # dry run too: 1 means nothing would be done
 
     signer = None
-    if not args.no_sign:
+    if not args.no_sign and not args.ink:
         if args.p12:
             signer = build_pkcs12_signer(args)
         elif use_pkcs11:
@@ -948,8 +1038,11 @@ def _run(args, plans, todo, use_pkcs11):
         if ok:
             new = [s for s in info if s["field"] == pl.sign_field]
             who = f" by {new[0]['signer']}" if new else ""
-            say(f"DONE  {os.path.basename(where)}  -- {'signed' + who if signer else 'filled'}, "
-                f"all {len(info)} signature(s) verified intact")
+            did = "signed with your saved ink" if pl.ink_sign else "signed" + who if signer else "filled"
+            if not info:
+                say(f"DONE  {os.path.basename(where)}  -- {did}")
+            else:
+                say(f"DONE  {os.path.basename(where)}  -- {did}, all {len(info)} signature(s) verified intact")
             if getattr(pl, "ledger_error", None):
                 say(f"      note: could not write the signing log ({pl.ledger_error})")
             for s in info:
