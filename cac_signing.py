@@ -318,8 +318,14 @@ def list_pkcs11_certs(lib, pin=None):
             print(f"  could not read token: {e}")
 
 
-def stamp_style():
+INK_TEXT_BAND = 15  # points under a drawn signature for 'Digitally signed by ... / Date: ...'
+
+
+def stamp_style(ink=None):
     """Acrobat-like visible signature: 'Digitally signed by NAME / Date: ...', Helvetica, no box.
+
+    With `ink` (a one-page PDF of a drawn signature, from wet_to_cac) the drawing fills the box
+    above a small text band, like Acrobat's imported-graphic appearance.
 
     pyHanko's default stamp is Courier in a heavy border over a pyHanko-logo
     watermark -- fine for testing, wrong for a form going up the chain.
@@ -328,6 +334,24 @@ def stamp_style():
     from pyhanko.pdf_utils.font import SimpleFontEngineFactory
     from pyhanko.pdf_utils.layout import AxisAlignment, InnerScaling, Margins, SimpleBoxLayoutRule
     from pyhanko.pdf_utils.text import TextBoxStyle
+    if ink is not None:
+        from pyhanko.pdf_utils.content import ImportedPdfPage
+        return stamp.TextStampStyle(
+            stamp_text="Digitally signed by %(signer)s\nDate: %(ts)s",
+            timestamp_format="%Y.%m.%d %H:%M:%S %Z",
+            border_width=0,
+            background=ImportedPdfPage(ink), background_opacity=1.0,
+            background_layout=SimpleBoxLayoutRule(
+                x_align=AxisAlignment.ALIGN_MID, y_align=AxisAlignment.ALIGN_MAX,
+                margins=Margins(0, 0, 0, INK_TEXT_BAND), inner_content_scaling=InnerScaling.SHRINK_TO_FIT),
+            text_box_style=TextBoxStyle(
+                font=SimpleFontEngineFactory("Helvetica", 0.57), font_size=6, leading=7,
+                box_layout_rule=SimpleBoxLayoutRule(x_align=AxisAlignment.ALIGN_MIN, y_align=AxisAlignment.ALIGN_MIN,
+                                                    margins=Margins(0, 0, 0, 0))),
+            inner_content_layout=SimpleBoxLayoutRule(
+                x_align=AxisAlignment.ALIGN_MIN, y_align=AxisAlignment.ALIGN_MIN,
+                margins=Margins(left=1, right=1, top=1, bottom=1), inner_content_scaling=InnerScaling.SHRINK_TO_FIT),
+        )
     return stamp.TextStampStyle(
         stamp_text="Digitally signed by %(signer)s\nDate: %(ts)s",
         timestamp_format="%Y.%m.%d %H:%M:%S %Z",

@@ -94,6 +94,29 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
   Tests use synthetic forms and certificates; no real form, identity or signature
   material belongs in the repository or release archive.
 
+### Wet to CAC (`--wet-to-cac`, `wet_to_cac.py`)
+
+- Preview (macOS 26+) saves Markup > Sign as an **image in the page content** plus an
+  empty "signature marker" widget (`/FT /Sig`, no `/V`, `/AP /N` = `q Q` with a zero
+  BBox, `/AAPL:isSignatureMarker`), not in `/AcroForm`, and its saves need qpdf
+  repair, so `reader_problems` refuses them. Older or other writers put the ink in
+  the widget's appearance; both are handled.
+- `prepare` makes a private 0700 folder holding a full-rewrite snapshot (0600) and a
+  one-page ink PDF. The ink image is the single image `Do` whose CTM box lies inside
+  the marker rect; that one instruction is removed from the page. Other annotations
+  are flattened ("print"). The signature field is the marker rect extended down by
+  `INK_TEXT_BAND`; `stamp_style(ink)` draws the ink above the text band.
+- A full rewrite is only safe with no digital signatures; it would flatten fields;
+  and flattening must not change what was seen. So it refuses `/V` signatures,
+  AcroForm fields, `/Rotate`, and any annotation (bar Link/Popup) that is
+  Invisible, Hidden, NoView, non-Print or has `/OC`. Then `_looks_the_same` renders
+  the original through **PDFKit** (Preview's engine, annotations included) and the
+  snapshot through the normal CG render, masked at the signature box; any
+  difference refuses. The snapshot then passes the normal gate, so `--force` is not
+  needed and should not be used.
+- `Plan.source` is the user's file (names, ledger input hash); `Plan.path` is the
+  snapshot that is signed. `main` cleans every snapshot folder in `finally`.
+
 ### PDF signing invariants
 
 - **Incremental only.** Fills and the signature go in one appended revision through

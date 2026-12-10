@@ -443,6 +443,8 @@ class Plan:
         self.existing = []       # verify_signatures() of the input
         self.skip = None         # reason this file is skipped
         self.notes = []
+        self.ink = None          # drawn-signature picture for the stamp (--wet-to-cac)
+        self.source = path       # the file the user named (the snapshot's original, for --wet-to-cac)
 
 
 def parse_place(spec):
@@ -566,7 +568,7 @@ def make_plan(path, args, profiles, identity):
 
 
 def describe(plan):
-    head = os.path.basename(plan.path)
+    head = os.path.basename(plan.source)
     if plan.profile:
         head += f"  [{plan.profile.get('description', plan.profile['id'])}]"
     lines = [head]
@@ -585,6 +587,28 @@ def describe(plan):
         lines.append(f"    will sign:  {plan.sign_field}{where}")
     lines.append(f"    output:     {plan.out}")
     return lines
+
+
+def _wet_plan(path, args, profiles, identity, wets):
+    """--wet-to-cac: plan to sign a clean private snapshot at the drawn signature, written next to `path`."""
+    from cac_signing import INK_TEXT_BAND
+    from wet_to_cac import NotConvertible, prepare
+    try:
+        wet = prepare(path)
+    except NotConvertible as e:
+        plan = Plan(path)
+        plan.skip = f"cannot convert the Preview signature: {e}"
+        return plan
+    wets.append(wet)
+    x0, y0, x1, y1 = wet.rect
+    stem, _ = os.path.splitext(path)
+    a = argparse.Namespace(**vars(args))
+    a.place = f"{wet.page + 1}:{x0},{max(0.0, y0 - INK_TEXT_BAND)},{x1},{y1}"
+    a.out, a.profile = args.out or f"{stem}{args.suffix}.pdf", "none"
+    plan = make_plan(wet.snapshot, a, profiles, identity)
+    plan.source, plan.ink = path, wet.ink
+    plan.notes.insert(0, "Preview signature: drawing becomes the CAC signature's picture; text boxes drawn into the page")
+    return plan
 
 
 # ---------- doing it ----------
@@ -656,7 +680,7 @@ def execute(plan, signer, reason):
     from pyhanko.sign import fields as sigfields, signers as _s
     import tempfile
     d, base = os.path.split(plan.out)
-    in_sha = file_sha256(plan.path)
+    in_sha = file_sha256(plan.source)
     # A random name, created exclusively and written through its descriptor, so a symlink planted
     # at a predictable name cannot redirect the write.
     fd, tmp = tempfile.mkstemp(dir=d or ".", prefix=f".{base}.", suffix=".partial")
@@ -682,7 +706,7 @@ def execute(plan, signer, reason):
                 w.write(outf)
             else:
                 meta = _s.PdfSignatureMetadata(field_name=plan.sign_field, reason=reason)
-                _s.PdfSigner(meta, signer=signer, new_field_spec=spec, stamp_style=stamp_style()).sign_pdf(
+                _s.PdfSigner(meta, signer=signer, new_field_spec=spec, stamp_style=stamp_style(plan.ink)).sign_pdf(
                     w, existing_fields_only=spec is None, output=outf)
     except BaseException:
         if fd is not None:
@@ -761,6 +785,9 @@ def main(argv=None):
     ap.add_argument("--field", help="Signature field to sign (default: profile's, or the only empty one).")
     ap.add_argument("--place", metavar="PAGE:X1,Y1,X2,Y2", help="Create a new signature field there, then sign it.")
     ap.add_argument("--profile", help='Force a profile id from profiles/, or "none".')
+    ap.add_argument("--wet-to-cac", action="store_true",
+                    help="The PDF was signed in Preview (Markup > Sign): CAC-sign it where you drew, using the "
+                         "drawing as the signature's picture. Preview's text boxes are drawn into the page.")
     ap.add_argument("--no-sign", action="store_true", help="Fill only; write without signing.")
     ap.add_argument("--dry-run", action="store_true", help="Show the plan and stop.")
     ap.add_argument("--no-profile-fill", action="store_true",
@@ -857,10 +884,18 @@ def main(argv=None):
                 bad += not s["ok"]
         return 1 if bad else 0
 
+    if args.wet_to_cac:
+        clash = [n for n, v in (("--place", args.place), ("--field", args.field), ("--set", args.set),
+                                ("--no-sign", args.no_sign), ("--profile", args.profile)) if v]
+        if clash:
+            ap.error("--wet-to-cac chooses the signature spot itself; drop " + ", ".join(clash))
     profiles, identity = load_profiles(), load_identity()
-    plans = []
+    plans, wets = [], []
     for p in args.files:
         try:
+            if args.wet_to_cac:
+                plans.append(_wet_plan(p, args, profiles, identity, wets))
+                continue
             plans.append(make_plan(p, args, profiles, identity))
         except Exception as e:
             pl = Plan(p)
@@ -874,6 +909,14 @@ def main(argv=None):
     for pl in plans:
         say(*describe(pl))
     todo = [pl for pl in plans if not pl.skip]
+    try:
+        return _run(args, plans, todo, use_pkcs11)
+    finally:
+        for w in wets:
+            w.cleanup()
+
+
+def _run(args, plans, todo, use_pkcs11):
     if args.dry_run or not todo:
         return 0 if todo else 1  # dry run too: 1 means nothing would be done
 
@@ -897,7 +940,7 @@ def main(argv=None):
             # a card problem, not a file problem: stop rather than prompt again for the next file
             failed += 1
             rest = len(todo) - todo.index(pl) - 1
-            say(f"STOP  {os.path.basename(pl.path)}  -- {e}" + (f"; {rest} more file(s) not signed" if rest else ""))
+            say(f"STOP  {os.path.basename(pl.source)}  -- {e}" + (f"; {rest} more file(s) not signed" if rest else ""))
             break
         except Exception as e:
             ok, info, where = False, [f"{type(e).__name__}: {e}"], None
@@ -916,7 +959,7 @@ def main(argv=None):
                 say(f"      next: {nxt}")
         else:
             failed += 1
-            say(f"FAIL  {os.path.basename(pl.path)}  -- " + "; ".join(info))
+            say(f"FAIL  {os.path.basename(pl.source)}  -- " + "; ".join(info))
             if where:
                 say(f"      kept for inspection: {where}")
     skipped = len(plans) - len(todo)

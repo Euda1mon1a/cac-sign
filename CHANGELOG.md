@@ -4,6 +4,12 @@
 
 ### Added
 
+- `--wet-to-cac`: CAC-sign a PDF signed in Preview (Markup > Sign) at the drawn
+  signature, with the drawing as the signature's picture. A private clean copy
+  replaces Preview's save (which the reader gate refuses); Preview text boxes are
+  drawn into the page; files with digital signatures, form fields, rotated pages or
+  screen/print-different annotations are refused, and the copy must match PDFKit's
+  view of the original outside the signature box.
 - Vector-drawn horizontal fill line and hollow checkbox square detection on
   selectable-text flat PDFs (`pikepdf` content-stream geometry paired with PDFKit
   labels, ignoring full-width dividers, already-filled lines, and X-marked boxes).
