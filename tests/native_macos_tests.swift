@@ -687,6 +687,84 @@ private func testSignatureSlotSanitization() {
           "Must preserve deterministic other_party boundary")
 }
 
+private func testDisplayBoxRubberBandAndResize() {
+    let page = CGSize(width: 612, height: 792)
+
+    // 1. Live preview during drag must follow the exact dragged bounds with zero 160x44 snapping.
+    let liveSmall = DisplayBoxGeometry.rubberBandRect(
+        from: CGPoint(x: 340, y: 240),
+        to: CGPoint(x: 410, y: 266),
+        in: page,
+        tool: .drawSignature,
+        zoomScale: 1.0,
+        isFinal: false
+    )
+    check(abs(liveSmall.origin.x - 340) < 0.01 && abs(liveSmall.width - 70) < 0.01 && abs(liveSmall.height - 26) < 0.01,
+          "Live rubber-band must track exact dragged rect, got \(liveSmall)")
+
+    // 2. Finalizing a custom-sized drag (smaller than 160x44) must preserve the user's drawn box.
+    let drawnCustom = DisplayBoxGeometry.rubberBandRect(
+        from: CGPoint(x: 340, y: 240),
+        to: CGPoint(x: 455, y: 270),
+        in: page,
+        tool: .drawSignature,
+        zoomScale: 1.0,
+        isFinal: true
+    )
+    check(abs(drawnCustom.origin.x - 340) < 0.01 && abs(drawnCustom.width - 115) < 0.01 && abs(drawnCustom.height - 30) < 0.01,
+          "Dragged signature box must respect user width/height (not snap to 160x44), got \(drawnCustom)")
+
+    // 3. Finalizing a larger custom drag must preserve exact large size.
+    let drawnLarge = DisplayBoxGeometry.rubberBandRect(
+        from: CGPoint(x: 500, y: 310),
+        to: CGPoint(x: 260, y: 250),
+        in: page,
+        tool: .drawSignature,
+        zoomScale: 1.0,
+        isFinal: true
+    )
+    check(abs(drawnLarge.origin.x - 260) < 0.01 && abs(drawnLarge.origin.y - 250) < 0.01 &&
+          abs(drawnLarge.width - 240) < 0.01 && abs(drawnLarge.height - 60) < 0.01,
+          "Reverse-direction drag must normalize cleanly, got \(drawnLarge)")
+
+    // 4. Single click without drag (< 8 pt) places centered default signature box.
+    let clickedDefault = DisplayBoxGeometry.rubberBandRect(
+        from: CGPoint(x: 400, y: 300),
+        to: CGPoint(x: 402, y: 301),
+        in: page,
+        tool: .drawSignature,
+        zoomScale: 1.0,
+        isFinal: true
+    )
+    check(abs(clickedDefault.width - 160) < 0.01 && abs(clickedDefault.height - 44) < 0.01 &&
+          abs(clickedDefault.midX - 400) < 0.01 && abs(clickedDefault.midY - 300) < 0.01,
+          "Click fallback should center 160x44 box at click point, got \(clickedDefault)")
+
+    // 5. Corner resize keeps opposite corner pinned and respects min size.
+    let base = CGRect(x: 340, y: 240, width: 160, height: 44)
+    let resizedTL = DisplayBoxGeometry.resizedRect(
+        from: base,
+        corner: .topLeft,
+        delta: CGSize(width: 40, height: 10),
+        minSize: CGSize(width: 48, height: 18),
+        in: page
+    )
+    check(abs(resizedTL.maxX - base.maxX) < 0.01 && abs(resizedTL.maxY - base.maxY) < 0.01 &&
+          abs(resizedTL.width - 120) < 0.01 && abs(resizedTL.height - 34) < 0.01,
+          "Top-left resize must keep bottom-right corner pinned, got \(resizedTL)")
+
+    let resizedBR = DisplayBoxGeometry.resizedRect(
+        from: base,
+        corner: .bottomRight,
+        delta: CGSize(width: -500, height: -500),
+        minSize: CGSize(width: 48, height: 18),
+        in: page
+    )
+    check(abs(resizedBR.minX - base.minX) < 0.01 && abs(resizedBR.minY - base.minY) < 0.01 &&
+          abs(resizedBR.width - 48) < 0.01 && abs(resizedBR.height - 18) < 0.01,
+          "Bottom-right resize must clamp to minSize while keeping top-left pinned, got \(resizedBR)")
+}
+
 @main
 struct NativeMacOSTests {
     static func main() async throws {
@@ -699,6 +777,7 @@ struct NativeMacOSTests {
         testTokenMonitorAndCertRanking()
         try await testAdvisoryFillController()
         testSignatureSlotSanitization()
+        testDisplayBoxRubberBandAndResize()
         try testServicesProvider()
         try await testDesktopBridge()
         try testMakeIcon(worktreeRoot: worktreeRoot)

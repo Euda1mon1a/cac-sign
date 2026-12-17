@@ -220,8 +220,7 @@ private struct PDFSinglePageInteractiveView: View {
     let pageIndex: Int
     let scaledSize: CGSize
 
-    @State private var dragStart: CGPoint?
-    @State private var dragCurrent: CGPoint?
+    private var pageSpaceName: String { "pdfPage_\(pageIndex)" }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -258,49 +257,22 @@ private struct PDFSinglePageInteractiveView: View {
                 )
             }
 
-            // Rubber-Band Creation Tool Layer
+            // Native AppKit Rubber-Band Creation Layer (immune to ScrollView gesture stealing, real crosshair cursor)
             if vm.activeTool != .select && !session.isBlocked && session.signedOutputURL == nil {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .frame(width: scaledSize.width, height: scaledSize.height)
-                    .gesture(
-                        DragGesture(minimumDistance: 2, coordinateSpace: .local)
-                            .onChanged { val in
-                                if dragStart == nil { dragStart = val.startLocation }
-                                dragCurrent = val.location
-                            }
-                            .onEnded { val in
-                                let start = dragStart ?? val.startLocation
-                                let end = val.location
-                                commitRubberBand(from: start, to: end)
-                                dragStart = nil
-                                dragCurrent = nil
-                            }
-                    )
-
-                if let s = dragStart, let c = dragCurrent {
-                    let rect = rubberBandRect(from: s, to: c, for: vm.activeTool)
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.indigo.opacity(0.14))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .strokeBorder(Color.indigo, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-                        )
-                        .overlay(alignment: .topLeading) {
-                            Text(vm.activeTool.label)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.indigo))
-                                .offset(y: -18)
-                        }
-                        .frame(width: rect.width, height: rect.height)
-                        .offset(x: rect.minX, y: rect.minY)
-                        .allowsHitTesting(false)
-                }
+                RubberBandDrawOverlay(
+                    tool: vm.activeTool,
+                    zoomScale: vm.zoomScale,
+                    onCommit: { start, end in
+                        commitRubberBand(from: start, to: end)
+                    },
+                    onCancel: {
+                        vm.activeTool = .select
+                    }
+                )
+                .frame(width: scaledSize.width, height: scaledSize.height)
             }
         }
+        .coordinateSpace(name: pageSpaceName)
         .frame(width: scaledSize.width, height: scaledSize.height)
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 3))
@@ -311,35 +283,15 @@ private struct PDFSinglePageInteractiveView: View {
         .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
     }
 
-    private func rubberBandRect(from p1: CGPoint, to p2: CGPoint, for tool: CanvasTool) -> CGRect {
-        let rawMinX = min(p1.x, p2.x)
-        let rawMinY = min(p1.y, p2.y)
-        let rawW = abs(p2.x - p1.x)
-        let rawH = abs(p2.y - p1.y)
-
-        let minW: CGFloat
-        let minH: CGFloat
-        switch tool {
-        case .addCheck:
-            minW = 18 * vm.zoomScale
-            minH = 18 * vm.zoomScale
-        case .drawSignature:
-            minW = 160 * vm.zoomScale
-            minH = 44 * vm.zoomScale
-        default:
-            minW = 120 * vm.zoomScale
-            minH = 22 * vm.zoomScale
-        }
-
-        let w = max(rawW, minW)
-        let h = max(rawH, minH)
-        let clampedX = max(0, min(scaledSize.width - w, rawMinX))
-        let clampedY = max(0, min(scaledSize.height - h, rawMinY))
-        return CGRect(x: clampedX, y: clampedY, width: w, height: h)
-    }
-
     private func commitRubberBand(from p1: CGPoint, to p2: CGPoint) {
-        let rect = rubberBandRect(from: p1, to: p2, for: vm.activeTool)
+        let rect = DisplayBoxGeometry.rubberBandRect(
+            from: p1,
+            to: p2,
+            in: scaledSize,
+            tool: vm.activeTool,
+            zoomScale: vm.zoomScale,
+            isFinal: true
+        )
         let normBox = DisplayBoxGeometry.normalizedBox(for: rect, in: scaledSize)
         switch vm.activeTool {
         case .addText:
@@ -351,6 +303,152 @@ private struct PDFSinglePageInteractiveView: View {
         case .select:
             break
         }
+    }
+}
+
+private struct RubberBandDrawOverlay: NSViewRepresentable {
+    let tool: CanvasTool
+    let zoomScale: CGFloat
+    let onCommit: (CGPoint, CGPoint) -> Void
+    let onCancel: () -> Void
+
+    func makeNSView(context: Context) -> RubberBandNSView {
+        let view = RubberBandNSView()
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ nsView: RubberBandNSView, context: Context) {
+        nsView.tool = tool
+        nsView.zoomScale = zoomScale
+        nsView.onCommit = onCommit
+        nsView.onCancel = onCancel
+    }
+}
+
+private final class RubberBandNSView: NSView {
+    var tool: CanvasTool = .drawSignature {
+        didSet { if oldValue != tool { needsDisplay = true } }
+    }
+    var zoomScale: CGFloat = 1.0
+    var onCommit: ((CGPoint, CGPoint) -> Void)?
+    var onCancel: (() -> Void)?
+
+    private var dragStart: CGPoint?
+    private var dragCurrent: CGPoint?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .crosshair)
+    }
+
+    private func clamped(_ pt: CGPoint) -> CGPoint {
+        CGPoint(
+            x: max(0, min(bounds.width, pt.x)),
+            y: max(0, min(bounds.height, pt.y))
+        )
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let pt = clamped(convert(event.locationInWindow, from: nil))
+        dragStart = pt
+        dragCurrent = pt
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragStart != nil else { return }
+        dragCurrent = clamped(convert(event.locationInWindow, from: nil))
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        let end = clamped(convert(event.locationInWindow, from: nil))
+        dragStart = nil
+        dragCurrent = nil
+        needsDisplay = true
+        onCommit?(start, end)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if dragStart != nil {
+            dragStart = nil
+            dragCurrent = nil
+            needsDisplay = true
+        } else {
+            onCancel?()
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            cancelOperation(nil)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let s = dragStart, let c = dragCurrent else { return }
+        let rect = DisplayBoxGeometry.rubberBandRect(
+            from: s,
+            to: c,
+            in: bounds.size,
+            tool: tool,
+            zoomScale: zoomScale,
+            isFinal: false
+        )
+
+        let drawRect = CGRect(
+            x: rect.minX,
+            y: rect.minY,
+            width: max(2, rect.width),
+            height: max(2, rect.height)
+        )
+        let path = NSBezierPath(roundedRect: drawRect, xRadius: 3, yRadius: 3)
+        NSColor.systemIndigo.withAlphaComponent(0.14).setFill()
+        path.fill()
+
+        NSColor.systemIndigo.setStroke()
+        path.lineWidth = 1.75
+        let dash: [CGFloat] = [5, 3]
+        path.setLineDash(dash, count: dash.count, phase: 0)
+        path.stroke()
+
+        let z = max(0.25, zoomScale)
+        let wPt = Int((rect.width / z).rounded())
+        let hPt = Int((rect.height / z).rounded())
+        let badgeText: String = (rect.width >= 8 || rect.height >= 8)
+            ? "\(tool.label)  \(wPt)×\(hPt) pt"
+            : "Drag to size (or release for default)"
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let textSize = (badgeText as NSString).size(withAttributes: attrs)
+        let padX: CGFloat = 6
+        let padY: CGFloat = 2
+        let pillW = textSize.width + padX * 2
+        let pillH = textSize.height + padY * 2
+        let pillX = max(2, min(bounds.width - pillW - 2, drawRect.minX))
+        let pillY = (drawRect.minY >= pillH + 4) ? (drawRect.minY - pillH - 4) : min(bounds.height - pillH - 2, drawRect.maxY + 4)
+        let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+        let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillH * 0.5, yRadius: pillH * 0.5)
+        NSColor.systemIndigo.setFill()
+        pillPath.fill()
+        (badgeText as NSString).draw(at: CGPoint(x: pillX + padX, y: pillY + padY), withAttributes: attrs)
     }
 }
 
@@ -417,15 +515,10 @@ private struct FieldWidgetOverlayView: View {
                             .padding(3.5)
                             .background(Circle().fill(Color.indigo))
                             .gesture(
-                                DragGesture(minimumDistance: 1)
+                                DragGesture(minimumDistance: 1, coordinateSpace: .named("pdfPage_\(pageIndex)"))
                                     .onChanged { g in moveOffset = g.translation }
                                     .onEnded { g in
-                                        let moved = CGRect(
-                                            x: baseRect.minX + g.translation.width,
-                                            y: baseRect.minY + g.translation.height,
-                                            width: baseRect.width,
-                                            height: baseRect.height
-                                        )
+                                        let moved = DisplayBoxGeometry.movedRect(from: baseRect, delta: g.translation, in: scaledSize)
                                         moveOffset = .zero
                                         let norm = DisplayBoxGeometry.normalizedBox(for: moved, in: scaledSize)
                                         vm.updateAddedFieldBox(name: field.name, page: pageIndex, box: norm, recordUndo: true)
@@ -452,15 +545,16 @@ private struct FieldWidgetOverlayView: View {
                         .fill(Color.indigo)
                         .frame(width: 9, height: 9)
                         .offset(x: 4, y: 4)
-                        .gesture(
-                            DragGesture(minimumDistance: 1)
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 1, coordinateSpace: .named("pdfPage_\(pageIndex)"))
                                 .onChanged { g in resizeDelta = g.translation }
                                 .onEnded { g in
-                                    let resized = CGRect(
-                                        x: baseRect.minX,
-                                        y: baseRect.minY,
-                                        width: max(18, baseRect.width + g.translation.width),
-                                        height: max(16, baseRect.height + g.translation.height)
+                                    let resized = DisplayBoxGeometry.resizedRect(
+                                        from: baseRect,
+                                        corner: .bottomRight,
+                                        delta: g.translation,
+                                        minSize: CGSize(width: 18 * vm.zoomScale, height: 14 * vm.zoomScale),
+                                        in: scaledSize
                                     )
                                     resizeDelta = .zero
                                     let norm = DisplayBoxGeometry.normalizedBox(for: resized, in: scaledSize)
@@ -732,93 +826,134 @@ private struct PlacedSignatureOverlayView: View {
     let scaledSize: CGSize
 
     @State private var moveOffset: CGSize = .zero
+    @State private var activeCorner: DisplayBoxGeometry.ResizeCorner?
     @State private var resizeDelta: CGSize = .zero
 
     private var isReadOnlyDoc: Bool { session.isBlocked || session.signedOutputURL != nil }
+    private var pageSpaceName: String { "pdfPage_\(pageIndex)" }
+    private var minSigSize: CGSize {
+        CGSize(width: 48 * vm.zoomScale, height: 18 * vm.zoomScale)
+    }
 
     var body: some View {
         let baseRect = DisplayBoxGeometry.viewRect(for: sigBox.box, in: scaledSize)
-        let activeRect = CGRect(
-            x: max(0, min(scaledSize.width - 40, baseRect.minX + moveOffset.width)),
-            y: max(0, min(scaledSize.height - 24, baseRect.minY + moveOffset.height)),
-            width: max(60, min(scaledSize.width - baseRect.minX, baseRect.width + resizeDelta.width)),
-            height: max(24, min(scaledSize.height - baseRect.minY, baseRect.height + resizeDelta.height))
-        )
+        let activeRect: CGRect = {
+            if let corner = activeCorner {
+                return DisplayBoxGeometry.resizedRect(
+                    from: baseRect,
+                    corner: corner,
+                    delta: resizeDelta,
+                    minSize: minSigSize,
+                    in: scaledSize
+                )
+            }
+            if moveOffset != .zero {
+                return DisplayBoxGeometry.movedRect(from: baseRect, delta: moveOffset, in: scaledSize)
+            }
+            return baseRect
+        }()
 
         ZStack {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color.indigo.opacity(0.14))
             RoundedRectangle(cornerRadius: 4)
                 .strokeBorder(Color.indigo, style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "signature")
-                Text(sigBox.label ?? "Sign Here")
-                    .lineLimit(1)
+                if activeRect.width >= 84 {
+                    Text(sigBox.label ?? "Sign Here")
+                        .lineLimit(1)
+                }
             }
-            .font(.system(size: max(10, 11 * vm.zoomScale), weight: .bold))
+            .font(.system(size: max(9, min(11 * vm.zoomScale, activeRect.height * 0.45)), weight: .bold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .background(Capsule().fill(Color.indigo))
         }
         .frame(width: activeRect.width, height: activeRect.height)
         .gesture(
-            DragGesture(minimumDistance: 2)
+            DragGesture(minimumDistance: 2, coordinateSpace: .named(pageSpaceName))
                 .onChanged { g in
-                    guard !isReadOnlyDoc else { return }
+                    guard !isReadOnlyDoc, activeCorner == nil else { return }
                     moveOffset = g.translation
                 }
                 .onEnded { g in
-                    guard !isReadOnlyDoc else { return }
-                    let moved = CGRect(
-                        x: baseRect.minX + g.translation.width,
-                        y: baseRect.minY + g.translation.height,
-                        width: baseRect.width,
-                        height: baseRect.height
-                    )
+                    guard !isReadOnlyDoc, activeCorner == nil else { return }
+                    let moved = DisplayBoxGeometry.movedRect(from: baseRect, delta: g.translation, in: scaledSize)
                     moveOffset = .zero
                     let norm = DisplayBoxGeometry.normalizedBox(for: moved, in: scaledSize)
                     vm.setPlacedSignature(page: pageIndex, box: norm, recordUndo: true)
                 }
         )
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: .top) {
             if !isReadOnlyDoc {
-                Button {
-                    vm.clearPlacedSignature()
-                } label: {
-                    Text("×")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 17, height: 17)
-                        .background(Circle().fill(Color.red))
+                HStack(spacing: 4) {
+                    Text("Drag to move · corners to resize")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Button {
+                        vm.clearPlacedSignature()
+                    } label: {
+                        Text("×")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 15, height: 15)
+                            .background(Circle().fill(Color.red))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove placed signature box")
                 }
-                .buttonStyle(.plain)
-                .offset(x: 6, y: -6)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(.regularMaterial))
+                .overlay(Capsule().strokeBorder(Color.indigo.opacity(0.35), lineWidth: 0.75))
+                .fixedSize()
+                .offset(y: activeRect.minY >= 26 ? -22 : activeRect.height + 6)
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if !isReadOnlyDoc {
+        .overlay(alignment: .topLeading) { cornerHandle(.topLeft, baseRect: baseRect).offset(x: -10, y: -10) }
+        .overlay(alignment: .topTrailing) { cornerHandle(.topRight, baseRect: baseRect).offset(x: 10, y: -10) }
+        .overlay(alignment: .bottomLeading) { cornerHandle(.bottomLeft, baseRect: baseRect).offset(x: -10, y: 10) }
+        .overlay(alignment: .bottomTrailing) { cornerHandle(.bottomRight, baseRect: baseRect).offset(x: 10, y: 10) }
+        .offset(x: activeRect.minX, y: activeRect.minY)
+    }
+
+    @ViewBuilder
+    private func cornerHandle(_ corner: DisplayBoxGeometry.ResizeCorner, baseRect: CGRect) -> some View {
+        if !isReadOnlyDoc {
+            ZStack {
+                Color.clear
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.indigo)
-                    .frame(width: 10, height: 10)
-                    .offset(x: 4, y: 4)
-                    .gesture(
-                        DragGesture(minimumDistance: 1)
-                            .onChanged { g in resizeDelta = g.translation }
-                            .onEnded { g in
-                                let resized = CGRect(
-                                    x: baseRect.minX,
-                                    y: baseRect.minY,
-                                    width: max(60, baseRect.width + g.translation.width),
-                                    height: max(24, baseRect.height + g.translation.height)
-                                )
-                                resizeDelta = .zero
-                                let norm = DisplayBoxGeometry.normalizedBox(for: resized, in: scaledSize)
-                                vm.setPlacedSignature(page: pageIndex, box: norm, recordUndo: true)
-                            }
+                    .fill(Color.white)
+                    .frame(width: 9, height: 9)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2)
+                            .strokeBorder(Color.indigo, lineWidth: 1.75)
                     )
             }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .named(pageSpaceName))
+                    .onChanged { g in
+                        activeCorner = corner
+                        resizeDelta = g.translation
+                    }
+                    .onEnded { g in
+                        let resized = DisplayBoxGeometry.resizedRect(
+                            from: baseRect,
+                            corner: corner,
+                            delta: g.translation,
+                            minSize: minSigSize,
+                            in: scaledSize
+                        )
+                        activeCorner = nil
+                        resizeDelta = .zero
+                        let norm = DisplayBoxGeometry.normalizedBox(for: resized, in: scaledSize)
+                        vm.setPlacedSignature(page: pageIndex, box: norm, recordUndo: true)
+                    }
+            )
         }
-        .offset(x: activeRect.minX, y: activeRect.minY)
     }
 }
