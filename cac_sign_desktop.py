@@ -778,6 +778,7 @@ class DesktopWorker:
             "stage_path": os.path.abspath(pending["stage"]),
             "pages": int(res["pages"]),
             "where": res.get("where"),
+            "where_boxes": res.get("where_boxes"),
             "changes": list(res.get("changes") or []),
             "warnings": list(res.get("warnings") or []),
             "signed_before": list(res.get("signed_before") or []),

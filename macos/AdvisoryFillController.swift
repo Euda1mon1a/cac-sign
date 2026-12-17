@@ -27,6 +27,28 @@ struct ClinicalAdvisoryEntry {
     @Guide(description: "Short supporting phrase from the clinical note")
     var evidence: String
 }
+
+@available(macOS 26.0, *)
+@Generable
+struct SignatureSlotAdvisoryBatch {
+    @Guide(description: "Classified signature slots derived strictly from the supplied spatial text context")
+    var slots: [SignatureSlotAdvisoryEntry]
+}
+
+@available(macOS 26.0, *)
+@Generable
+struct SignatureSlotAdvisoryEntry {
+    @Guide(description: "Exact fieldName from the supplied signature fields list")
+    var fieldName: String
+    @Guide(description: "Concise human label (<= 60 chars) naming the clause or signer role")
+    var label: String
+    @Guide(description: "One of: signer_required, signer_choice, other_party")
+    var role: String
+    @Guide(description: "Shared short slug ONLY for mutually exclusive Grant vs Denied pairs on the same clause; else empty string")
+    var exclusiveGroup: String
+    @Guide(description: "One of: grant, deny, none")
+    var polarity: String
+}
 #endif
 
 public enum AdvisoryFillController {
@@ -149,5 +171,126 @@ public enum AdvisoryFillController {
         #endif
 
         throw AdvisoryFillError("On-device FoundationModels requires macOS 26 or newer with Apple Intelligence enabled.")
+    }
+
+    private static let allowedSignatureRoles: Set<String> = ["signer_required", "signer_choice", "other_party"]
+    private static let allowedSignaturePolarities: Set<String> = ["grant", "deny", "none"]
+
+    /// Sanitizes raw signature-slot classifications against actual signature fields.
+    /// Deterministic exclusive groups and explicit other-party roles from spatial parsing are preserved
+    /// so an on-device model never weakens a verified staff/witness or Grant/Deny boundary.
+    public static func sanitizeSignatureSlots(
+        _ rawItems: [SignatureSlotSuggestion],
+        signatureFields: [FormFieldModel]
+    ) -> [SignatureSlotSuggestion] {
+        var byName: [String: FormFieldModel] = [:]
+        for field in signatureFields where field.kind == "signature" {
+            byName[field.name] = field
+        }
+        var seen = Set<String>()
+        var out: [SignatureSlotSuggestion] = []
+        for item in rawItems {
+            let key = item.fieldName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let target = byName[key], seen.insert(key).inserted else { continue }
+
+            let cleanLabel = item.label
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalLabel = (!cleanLabel.isEmpty && !disallowedPlaceholders.contains(cleanLabel.lowercased()))
+                ? String(cleanLabel.prefix(90))
+                : target.displayLabel
+
+            let rawRole = item.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let proposedRole = allowedSignatureRoles.contains(rawRole) ? rawRole : (target.sig_role ?? "signer_required")
+            let rawPol = item.polarity.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let proposedPol = allowedSignaturePolarities.contains(rawPol) ? rawPol : (target.sig_polarity ?? "none")
+            let rawGrp = (item.exclusiveGroup ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let finalRole: String
+            let finalGroup: String?
+            let finalPolarity: String
+            if let detGroup = target.exclusive_group, !detGroup.isEmpty {
+                finalRole = "signer_choice"
+                finalGroup = detGroup
+                finalPolarity = target.sig_polarity ?? proposedPol
+            } else if target.sig_role == "other_party" {
+                finalRole = "other_party"
+                finalGroup = nil
+                finalPolarity = "none"
+            } else {
+                finalRole = proposedRole
+                finalGroup = (proposedRole == "signer_choice" && !rawGrp.isEmpty) ? String(rawGrp.prefix(40)) : nil
+                finalPolarity = (proposedRole == "signer_choice") ? proposedPol : "none"
+            }
+
+            out.append(SignatureSlotSuggestion(
+                fieldName: target.name,
+                label: finalLabel,
+                role: finalRole,
+                exclusiveGroup: finalGroup,
+                polarity: finalPolarity
+            ))
+        }
+        return out
+    }
+
+    /// Refines signature-slot labels and roles using macOS 26+ on-device Apple FoundationModels
+    /// grounded strictly on spatial text extracted around each widget. Never auto-selects consent.
+    public static func classifySignatureSlots(
+        formTitle: String,
+        signatureFields: [FormFieldModel]
+    ) async -> [SignatureSlotSuggestion] {
+        let candidates = signatureFields.filter { field in
+            field.kind == "signature" && field.signature == nil && !field.locked
+        }
+        guard candidates.count >= 2 else { return [] }
+
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            guard case .available = SystemLanguageModel.default.availability else {
+                return []
+            }
+            let lines = candidates.prefix(16).map { field -> String in
+                let ctx = field.sig_context ?? field.displayLabel
+                let detRole = field.sig_role ?? "unknown"
+                let detGrp = field.exclusive_group ?? ""
+                return "- fieldName: \"\(field.name)\" | context: \"\(ctx)\" | hint_role: \"\(detRole)\" | hint_group: \"\(detGrp)\""
+            }.joined(separator: "\n")
+
+            let instructions = """
+            Classify each unsigned PDF signature field using ONLY the provided spatial text context.
+            Never invent words or clauses not present in the context.
+            The user is the primary applicant/sponsor/signer (NOT a staff representative, clerk, witness, or reviewer).
+            - label: concise readable label (<= 60 chars) describing what the line signs (e.g. "Media Release — Grant").
+            - role: "other_party" for staff/witness/representative/clerk/reviewer lines; "signer_choice" ONLY for mutually exclusive Grant vs Denied pairs on the same clause; "signer_required" for all other primary signer lines.
+            - exclusiveGroup: shared short slug for a Grant/Denied pair, else empty string.
+            - polarity: "grant", "deny", or "none".
+            """
+            let prompt = "Form: \(formTitle)\nSignature fields:\n\(lines)"
+            do {
+                let session = LanguageModelSession(instructions: instructions)
+                let options = GenerationOptions(sampling: nil, temperature: 0.1, maximumResponseTokens: 700)
+                let response = try await session.respond(
+                    to: prompt,
+                    generating: SignatureSlotAdvisoryBatch.self,
+                    options: options
+                )
+                let raw = response.content.slots.map {
+                    SignatureSlotSuggestion(
+                        fieldName: $0.fieldName,
+                        label: $0.label,
+                        role: $0.role,
+                        exclusiveGroup: $0.exclusiveGroup.isEmpty ? nil : $0.exclusiveGroup,
+                        polarity: $0.polarity
+                    )
+                }
+                return sanitizeSignatureSlots(raw, signatureFields: candidates)
+            } catch {
+                return []
+            }
+        }
+        #endif
+        return []
     }
 }

@@ -557,6 +557,12 @@ def _vision_text_spans(cg_img):
         r = l + float(bb.size.width)
         t = 1.0 - (float(bb.origin.y) + float(bb.size.height))
         b = 1.0 - float(bb.origin.y)
+        # macOS Vision OCR occasionally absorbs the start of an adjacent fill rule as a trailing "_" or "-".
+        bleed = re.match(r"^(.*?:)\s*[_—–-]{1,4}$", text)
+        if bleed and len(bleed.group(1)) >= 2:
+            trimmed = bleed.group(1).strip()
+            r = l + (r - l) * (len(trimmed) / max(1, len(text)))
+            text = trimmed
         box = _clamp_box([l, t, r, b])
         if box:
             spans.append((box, text))
@@ -1000,3 +1006,188 @@ def suggest_fields(path, model, geometry, to_display):
                        "multiline": bool(item.get("multiline")),
                        "editable": True, "added": True, "detected": True})
     return fields, signatures
+
+
+# ---------- Spatial signature-slot context & deterministic classification ----------
+
+_SIG_STAMP_RE = re.compile(r"\b(?:SIGN\s+HERE|INITIAL\s+HERE)\b", re.I)
+_OTHER_PARTY_RE = re.compile(
+    r"\b(?:cyp\s+representative|representative'?s?\s+signature|operations\s+clerk|clerk'?s?\s+signature|"
+    r"witness(?:'s)?\s+signature|notary|approving\s+(?:official|authority)|reviewing\s+official|"
+    r"inspector|coordinator'?s?\s+signature|director'?s?\s+signature|for\s+official\s+use|"
+    r"staff\s+signature|official\s+signature)\b",
+    re.I,
+)
+_DENY_CHOICE_RE = re.compile(
+    r"\b(?:denied|deny|decline[ds]?|disapprove[ds]?|refuse[ds]?|do\s+not\s+(?:grant|consent|authorize|agree)|non-?concur)\b",
+    re.I,
+)
+_GRANT_CHOICE_RE = re.compile(
+    r"\b(?:permission|grant|consent|approve[ds]?|authorize[ds]?|agree|concur)\b",
+    re.I,
+)
+_CLAUSE_HEADING_RE = re.compile(r"^([A-Z][A-Za-z0-9/&\-\s]{2,96}):(?:\s|$)")
+
+
+def _clean_sig_text(text: str) -> str:
+    cleaned = _SIG_STAMP_RE.sub("", text or "")
+    return " ".join(cleaned.replace("\ufffc", "").split()).strip(" :\t_")
+
+
+def _extract_clause_heading(spans, sig_box) -> str:
+    """Find the closest section/clause heading (e.g. 'Media Release:') above a signature box."""
+    best = None
+    for tb, txt in spans:
+        dy = sig_box[1] - tb[1]
+        if not (0.008 <= dy <= 0.16):
+            continue
+        m = _CLAUSE_HEADING_RE.match(txt.strip())
+        if not m:
+            continue
+        head = _clean_sig_text(m.group(1))
+        if not head or len(head) < 4:
+            continue
+        if re.match(r"^(?:exceptions|permission|denied\s+permission|initials|sponsor'?s?\s+signature|acknowledgement\s+signature)", head, re.I):
+            continue
+        if best is None or dy < best[0]:
+            best = (dy, head)
+    return best[1] if best else ""
+
+
+def _slugify(text: str, fallback: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
+    return slug[:40] or fallback
+
+
+def classify_signature_fields(path, fields, geometry, to_display):
+    """Enrich native /Sig fields in-place with spatial context, readable labels, roles, and exclusive groups.
+
+    Never alters the source PDF or auto-selects consent choices.
+    """
+    sig_fields = [f for f in fields if f.get("kind") == "signature" and f.get("widgets")]
+    if not sig_fields:
+        return
+    try:
+        import Quartz
+        from Foundation import NSURL
+        doc = Quartz.PDFDocument.alloc().initWithURL_(NSURL.fileURLWithPath_(path))
+    except Exception:
+        return
+    if doc is None or doc.pageCount() != len(geometry):
+        return
+
+    page_spans: dict[int, list] = {}
+    for pi in sorted({f["widgets"][0]["page"] for f in sig_fields}):
+        if not (0 <= pi < len(geometry)) or geometry[pi].get("rot"):
+            continue
+        page = doc.pageAtIndex_(pi)
+        text = str(page.string() or "") if page is not None else ""
+        if len(re.findall(r"[A-Za-z0-9]", text)) >= 20:
+            page_spans[pi] = _text_line_spans(page, text, geometry[pi], to_display)
+        else:
+            cg_img, _ = _render_page_cg_and_gray(path, pi, scale=1.5)
+            page_spans[pi] = _vision_text_spans(cg_img) if cg_img is not None else []
+
+    ordered = sorted(sig_fields, key=lambda f: (f["widgets"][0]["page"], f["widgets"][0]["box"][1], f["widgets"][0]["box"][0]))
+    extracted = []
+    for f in ordered:
+        w = f["widgets"][0]
+        pi, b = w["page"], w["box"]
+        spans = page_spans.get(pi, [])
+        mid_y = (b[1] + b[3]) / 2.0
+
+        left_hits = [
+            (b[0] - tb[2], _clean_sig_text(t))
+            for tb, t in spans
+            if abs(((tb[1] + tb[3]) / 2.0) - mid_y) <= 0.018 and tb[2] <= b[0] + 0.035
+            and _clean_sig_text(t) and _clean_sig_text(t).lower() != "date"
+        ]
+        left_hits.sort(key=lambda x: x[0])
+        left_txt = left_hits[0][1] if left_hits else ""
+        left_txt = re.sub(r"\s+Date$", "", left_txt).strip()
+
+        above_hits = [
+            (b[1] - tb[3], _clean_sig_text(t))
+            for tb, t in spans
+            if -0.008 <= b[1] - tb[3] <= 0.095
+            and tb[0] < b[2] - 0.05
+            and min(b[2], tb[2]) - max(b[0] - 0.35, tb[0]) > 0
+            and _clean_sig_text(t)
+            and _clean_sig_text(t).lower() != "date"
+        ]
+        above_hits.sort(key=lambda x: x[0])
+        above_lines = [t for _, t in above_hits[:3]]
+
+        below_hits = [
+            (tb[1] - b[3], _clean_sig_text(t))
+            for tb, t in spans
+            if -0.006 <= tb[1] - b[3] <= 0.025
+            and tb[0] >= b[0] - 0.05 and tb[2] <= b[2] + 0.12
+            and _clean_sig_text(t) and _clean_sig_text(t).lower() != "date"
+        ]
+        below_hits.sort(key=lambda x: x[0])
+        below_txt = below_hits[0][1] if below_hits else ""
+
+        heading = _extract_clause_heading(spans, b)
+        immediate = " ".join(p for p in (left_txt, below_txt) if p)
+        sig_above = next((t for t in above_lines[:2] if SIGNATURE.search(t) and not t.startswith("(")), "")
+        nearest_above = above_lines[0] if above_lines else ""
+        # On boxed forms (like Registration Form), prefer the signature heading line above the box over wrapped body lines.
+        primary = immediate or sig_above or (above_lines[1] if len(above_lines) > 1 and above_lines[0].startswith("(") else nearest_above)
+        primary = re.sub(r"\s*\(Signature indicates.*$", "", primary).strip()
+        if primary and heading and heading.lower() not in primary.lower():
+            derived_label = f"{heading} — {primary}"
+        else:
+            derived_label = primary or heading
+
+        # Build concise context string for optional on-device LLM refinement
+        ctx_parts = []
+        if heading:
+            ctx_parts.append(f"section: {heading}")
+        if left_txt:
+            ctx_parts.append(f"left: {left_txt}")
+        if below_txt:
+            ctx_parts.append(f"below: {below_txt}")
+        if above_lines:
+            ctx_parts.append(f"above: {' | '.join(above_lines[:2])}")
+        context = "; ".join(ctx_parts)[:360]
+
+        cue_text = " ".join(p for p in (left_txt, below_txt, " ".join(above_lines[:2])) if p)
+        is_other = bool(_OTHER_PARTY_RE.search(cue_text))
+        role = "other_party" if is_other else "signer_required"
+
+        if derived_label and not f.get("label"):
+            f["label"] = derived_label[:110]
+        if context:
+            f["sig_context"] = context
+        f["sig_role"] = role
+        f["sig_polarity"] = "none"
+        f.pop("exclusive_group", None)
+        extracted.append((f, pi, b, left_txt or below_txt or primary, heading))
+
+    # Deterministic pairing for adjacent mutually exclusive Grant vs Denied signature lines
+    group_idx = 0
+    i = 0
+    while i < len(extracted) - 1:
+        f1, p1, b1, t1, h1 = extracted[i]
+        f2, p2, b2, t2, h2 = extracted[i + 1]
+        if (p1 == p2 and f1.get("sig_role") != "other_party" and f2.get("sig_role") != "other_party"
+                and 0.0 < b2[1] - b1[1] <= 0.055):
+            g1, d1 = bool(_GRANT_CHOICE_RE.search(t1)), bool(_DENY_CHOICE_RE.search(t1))
+            g2, d2 = bool(_GRANT_CHOICE_RE.search(t2)), bool(_DENY_CHOICE_RE.search(t2))
+            if (g1 and not d1 and d2) or (d1 and g2 and not d2):
+                group_idx += 1
+                grp_heading = h1 or h2 or f"choice_{group_idx}"
+                grp_id = _slugify(grp_heading, f"choice_{group_idx}")
+                f1["sig_role"] = "signer_choice"
+                f2["sig_role"] = "signer_choice"
+                f1["exclusive_group"] = grp_id
+                f2["exclusive_group"] = grp_id
+                f1["sig_polarity"] = "deny" if d1 else "grant"
+                f2["sig_polarity"] = "deny" if d2 else "grant"
+                # Ensure both members carry the shared clause heading in their label
+                if h1 and not h2 and f2.get("label") and h1.lower() not in f2["label"].lower():
+                    f2["label"] = f"{h1} — {f2['label']}"[:110]
+                i += 2
+                continue
+        i += 1

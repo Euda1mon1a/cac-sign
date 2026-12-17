@@ -395,10 +395,13 @@ def fill_copy(path, request, extra_args=(), _out=None):
 def _visual_diff(reference, path, where):
     """First page index where `path` renders differently from the reviewed images, or None.
 
-    The signature box (plus a small margin) is ignored: the signature appears there.
+    The signed box(es) (plus a small margin) are ignored: the signature(s) appear there.
     """
+    items = where if isinstance(where, list) else ([where] if where else [])
     for i, ref in enumerate(reference):
-        if _differs(ref, render_page(path, i, scale=1.0), where["box"] if where and where["page"] == i else None):
+        masks = [w["box"] for w in items if w and w["page"] == i]
+        mask = masks if len(masks) > 1 else (masks[0] if masks else None)
+        if _differs(ref, render_page(path, i, scale=1.0), mask):
             return i
     return None
 
@@ -592,13 +595,28 @@ def prepare(path, request, stage_dir, extra_args=()):
         field = next(f"Signature{i}" for i in range(1, 1000) if f"Signature{i}" not in names)
         sign_args = ["--place", f"{page + 1}:{rect[0]},{rect[1]},{rect[2]},{rect[3]}", "--field", field]
         where = {"page": page, "box": box}
+        where_boxes = [where]
     else:
-        target = request.get("field") or model["sign_target"]
-        f = next((x for x in model["fields"] if x["name"] == target and x["kind"] == "signature"), None)
-        if f is None or f["signature"] or f["locked"] or not f["widgets"]:
+        raw_fields = request.get("fields")
+        if isinstance(raw_fields, list) and raw_fields:
+            targets = []
+            for item in raw_fields:
+                name_i = str(item or "").strip()
+                if name_i and name_i not in targets:
+                    targets.append(name_i)
+        else:
+            single = request.get("field") or model["sign_target"]
+            targets = [single] if single else []
+        if not targets:
             return fail("Pick an empty signature box, or draw one on the page.")
-        sign_args = ["--field", target]
-        where = {"page": f["widgets"][0]["page"], "box": f["widgets"][0]["box"]}
+        where_boxes = []
+        for target in targets:
+            f = next((x for x in model["fields"] if x["name"] == target and x["kind"] == "signature"), None)
+            if f is None or f["signature"] or f["locked"] or not f["widgets"]:
+                return fail("Pick an empty signature box, or draw one on the page.")
+            where_boxes.append({"page": f["widgets"][0]["page"], "box": f["widgets"][0]["box"]})
+        sign_args = ["--fields", ",".join(targets)] if len(targets) > 1 else ["--field", targets[0]]
+        where = where_boxes[0]
     if sets:  # the same fill code the signing step runs, written to a private copy for review
         rc, text = run_cli([snap, "--no-profile-fill", *sets, "--no-sign", "-o", stage, *extra_args])
         if rc != 0 or not os.path.exists(stage):
@@ -607,14 +625,14 @@ def prepare(path, request, stage_dir, extra_args=()):
         shutil.copyfile(snap, stage)
     n = len(page_geometry(stage)[0])
     pending = {"src": path, "snap": snap, "snap_sha": snap_sha, "sets": sets, "sign_args": sign_args,
-               "stage": stage, "where": where, "next_step": model.get("next_step"),
+               "stage": stage, "where": where, "where_boxes": where_boxes, "next_step": model.get("next_step"),
                "reference": [render_page(stage, i, scale=1.0) for i in range(n)]}
     changes = describe_changes(model, request.get("values"))
     warnings = model.get("warnings") or []
     # enforced in commit(), not just by the page
     pending["needs_ack"] = any(c["flags"] for c in changes) or bool(warnings)
-    return {"ok": True, "pages": n, "where": where, "changes": changes, "warnings": warnings,
-            "signed_before": model["signed_before"]}, pending
+    return {"ok": True, "pages": n, "where": where, "where_boxes": where_boxes, "changes": changes,
+            "warnings": warnings, "signed_before": model["signed_before"]}, pending
 
 
 ACK_REFUSAL = "The flagged changes or warnings were not acknowledged, so nothing was signed."
@@ -640,7 +658,7 @@ def commit(pending, extra_args=(), ack=False):
         res = {"ok": rc == 0, "text": shown, "cancelled": "cancelled" in shown and "STOP" in shown}
         failed = out[:-4] + ".FAILED.pdf"
         if rc == 0 and os.path.exists(out):
-            page = _visual_diff(pending["reference"], out, pending["where"])
+            page = _visual_diff(pending["reference"], out, pending.get("where_boxes") or pending["where"])
             if page is not None:
                 os.replace(out, failed)
                 return {"ok": False, "output": failed, "name": os.path.basename(failed),
@@ -673,9 +691,15 @@ def sign_direct(path, request, extra_args=()):
 def review_model(path):
     """Suggest fields without changing the source or relaxing any signing gate."""
     model = form_model(path)
+    geo = page_geometry(path)[0]
+    try:
+        from field_detection import classify_signature_fields
+        classify_signature_fields(path, model["fields"], geo, to_display)
+    except Exception:
+        pass
     try:
         from field_detection import suggest_fields
-        fields, signatures = suggest_fields(path, model, page_geometry(path)[0], to_display)
+        fields, signatures = suggest_fields(path, model, geo, to_display)
     except Exception:
         model["notes"] = [*(model.get("notes") or []),
                           "Automatic field detection could not read this file. Use Add text to place fields manually."]

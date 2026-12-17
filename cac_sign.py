@@ -439,6 +439,7 @@ class Plan:
         self.profile = None
         self.fills = []          # (field name, new value, old value)
         self.sign_field = None
+        self.extra_sign_fields = []  # additional signature fields signed sequentially (--fields)
         self.place = None        # (page index, rect)
         self.existing = []       # verify_signatures() of the input
         self.skip = None         # reason this file is skipped
@@ -548,7 +549,35 @@ def make_plan(path, args, profiles, identity):
             return plan
         want = args.field or prof.get("sign_field")
         empty = [f.name for f in fields.values() if f.kind == "signature" and "/V" not in f.obj]
-        if want:
+        raw_fields = getattr(args, "fields", None)
+        if raw_fields:
+            req_list = []
+            for item in str(raw_fields).split(","):
+                name_i = item.strip()
+                if name_i and name_i not in req_list:
+                    req_list.append(name_i)
+            if not req_list:
+                plan.skip = "--fields requires at least one signature field name"
+                return plan
+            resolved = []
+            for name_i in req_list:
+                try:
+                    fld = find_field(fields, name_i)
+                except LookupError as e:
+                    plan.skip = str(e)
+                    return plan
+                if fld.kind != "signature":
+                    plan.skip = f'"{fld.name}" is not a signature field'
+                    return plan
+                if "/V" in fld.obj:
+                    who = next((s["signer"] for s in plan.existing if s["field"] == fld.name), "someone")
+                    plan.skip = f'"{fld.name}" is already signed by {who}'
+                    return plan
+                if fld.name not in resolved:
+                    resolved.append(fld.name)
+            plan.sign_field = resolved[0]
+            plan.extra_sign_fields = resolved[1:]
+        elif want:
             try:
                 fld = find_field(fields, want)
             except LookupError as e:
@@ -566,7 +595,7 @@ def make_plan(path, args, profiles, identity):
         elif not empty:
             plan.skip = "no empty signature field -- use --place PAGE:X1,Y1,X2,Y2 to add one (see --list for page sizes)"
         else:
-            plan.skip = f"several empty signature fields ({', '.join(empty)}) -- pick one with --field"
+            plan.skip = f"several empty signature fields ({', '.join(empty)}) -- pick one with --field or --fields"
     return plan
 
 
@@ -586,12 +615,14 @@ def describe(plan):
     if plan.fills:
         lines.append("    will fill:  " + ";  ".join(f"{n} = {v}" for n, v, _ in plan.fills))
     if plan.sign_field:
+        all_sigs = [plan.sign_field, *plan.extra_sign_fields]
+        sig_desc = ", ".join(all_sigs)
         where = f" (new field on page {plan.place[0] + 1})" if plan.place else ""
         if plan.ink_sign:
             where = f" (on page {plan.place[0] + 1})" if plan.place else ""
-            lines.append(f"    will sign:  with your saved ink{where}" + ("" if plan.place else f" over {plan.sign_field}"))
+            lines.append(f"    will sign:  with your saved ink{where}" + ("" if plan.place else f" over {sig_desc}"))
         else:
-            lines.append(f"    will sign:  {plan.sign_field}{where}")
+            lines.append(f"    will sign:  {sig_desc}{where}")
     lines.append(f"    output:     {plan.out}")
     return lines
 
@@ -848,6 +879,8 @@ def main(argv=None):
                     help="Check every signature (intact, trusted, later changes form filling only); exit 1 if any fails.")
     ap.add_argument("--set", action="append", metavar="NAME=VALUE", help="Fill a field (repeatable). Checkboxes: yes/no.")
     ap.add_argument("--field", help="Signature field to sign (default: profile's, or the only empty one).")
+    ap.add_argument("--fields", default=None,
+                    help="Comma-separated signature fields to sign sequentially into one output PDF.")
     ap.add_argument("--place", metavar="PAGE:X1,Y1,X2,Y2", help="Create a new signature field there, then sign it.")
     ap.add_argument("--profile", help='Force a profile id from profiles/, or "none".')
     ap.add_argument("--ink", action="store_true",
@@ -971,9 +1004,14 @@ def main(argv=None):
                 bad += not s["ok"]
         return 1 if bad else 0
 
+    if args.fields:
+        clash = [n for n, v in (("--field", args.field), ("--place", args.place), ("--no-sign", args.no_sign),
+                                ("--wet-to-cac", args.wet_to_cac)) if v]
+        if clash:
+            ap.error("--fields cannot be combined with " + ", ".join(clash))
     if args.wet_to_cac:
-        clash = [n for n, v in (("--place", args.place), ("--field", args.field), ("--set", args.set),
-                                ("--no-sign", args.no_sign), ("--profile", args.profile)) if v]
+        clash = [n for n, v in (("--place", args.place), ("--field", args.field), ("--fields", args.fields),
+                                ("--set", args.set), ("--no-sign", args.no_sign), ("--profile", args.profile)) if v]
         if clash:
             ap.error("--wet-to-cac chooses the signature spot itself; drop " + ", ".join(clash))
     profiles, identity = load_profiles(), load_identity()
@@ -1007,6 +1045,47 @@ def main(argv=None):
             w.cleanup()
 
 
+def _execute_plan_sequence(pl, signer, reason, args):
+    """Execute a single-field or sequential multi-field signing plan atomically into pl.out."""
+    if not pl.extra_sign_fields:
+        return execute(pl, signer, reason)
+    import tempfile
+    out_dir = os.path.dirname(os.path.abspath(pl.out)) or "."
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".cac-sign-multi-") as tmp_dir:
+        os.chmod(tmp_dir, 0o700)
+        first_out = os.path.join(tmp_dir, "step_0.pdf")
+        final_out = pl.out
+        pl.out = first_out
+        try:
+            ok, info, where = execute(pl, signer, reason)
+            if not ok:
+                return ok, info, where
+            cur = first_out
+            for idx, fld_name in enumerate(pl.extra_sign_fields, start=1):
+                is_last = idx == len(pl.extra_sign_fields)
+                nxt_out = final_out if is_last else os.path.join(tmp_dir, f"step_{idx}.pdf")
+                step_args = argparse.Namespace(**vars(args))
+                step_args.field = fld_name
+                step_args.fields = None
+                step_args.place = None
+                step_args.set = []
+                step_args.no_profile_fill = True
+                step_args.profile = "none"
+                step_args.out = nxt_out
+                step_pl = make_plan(cur, step_args, [], {})
+                step_pl.ink_sign = pl.ink_sign
+                step_pl.source = pl.source
+                if step_pl.skip:
+                    return False, [step_pl.skip], None
+                ok, info, where = execute(step_pl, signer, reason)
+                if not ok:
+                    return ok, info, where
+                cur = nxt_out
+            return ok, info, where
+        finally:
+            pl.out = final_out
+
+
 def _run(args, plans, todo, use_pkcs11):
     if args.dry_run or not todo:
         return 0 if todo else 1  # dry run too: 1 means nothing would be done
@@ -1026,7 +1105,7 @@ def _run(args, plans, todo, use_pkcs11):
     for pl in todo:
         reason = args.reason or (pl.profile or {}).get("reason")
         try:
-            ok, info, where = execute(pl, signer, reason)
+            ok, info, where = _execute_plan_sequence(pl, signer, reason, args)
         except (SigningCancelled, SigningError) as e:
             # a card problem, not a file problem: stop rather than prompt again for the next file
             failed += 1

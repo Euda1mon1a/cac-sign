@@ -246,7 +246,7 @@ private struct PDFSinglePageInteractiveView: View {
             }
 
             // Placed / Suggested Signature Box (when no native signature field is selected)
-            if session.selectedSignField == nil,
+            if session.selectedSignFields.isEmpty,
                let sigBox = session.placedSignature,
                sigBox.page == pageIndex {
                 PlacedSignatureOverlayView(
@@ -514,10 +514,14 @@ private struct FieldWidgetOverlayView: View {
             )
             .help(sig.detail.isEmpty ? "\(sig.signer) (\(sig.when))" : sig.detail)
         } else {
-            let isTarget = (session.selectedSignField == field.name)
+            let isTarget = session.selectedSignFields.contains(field.name)
             Button {
                 guard !isReadOnlyDoc else { return }
-                vm.selectSignatureField(field.name)
+                if session.unsignedSignatureFields.count >= 2 {
+                    vm.toggleSignatureField(field.name)
+                } else {
+                    vm.selectSignatureField(field.name)
+                }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "signature")

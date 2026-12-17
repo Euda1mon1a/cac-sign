@@ -608,7 +608,9 @@ private struct CenterDocumentPane: View {
                 .background(Color.secondary.opacity(0.08))
             }
 
-            PostSignActionBar(session: session)
+            PostSignActionBar(session: session) {
+                Task { await vm.continueSigningOutput(sessionID: session.id) }
+            }
 
             PDFPageCanvasView(vm: vm, session: session)
         }
@@ -632,42 +634,127 @@ private struct RightFieldInspectorView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Signature Target")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                let unsignedSigs = session.unsignedSignatureFields
+                if unsignedSigs.count >= 2 {
+                    HStack {
+                        Text("Signature Targets (\(session.selectedSignFields.count) of \(unsignedSigs.count))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            vm.activeTool = .drawSignature
+                        } label: {
+                            Image(systemName: "rectangle.dashed")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("Draw custom signature placement box on page")
+                        .disabled(session.isBlocked || session.signedOutputURL != nil)
+                    }
 
-                HStack(spacing: 6) {
-                    Picker("Target", selection: Binding(
-                        get: { session.selectedSignField ?? "__placed__" },
-                        set: { choice in
-                            if choice == "__placed__" {
-                                vm.selectSignatureField(nil)
-                            } else {
-                                vm.selectSignatureField(choice)
+                    if !session.unresolvedChoiceGroups.isEmpty {
+                        Label("Select Grant or Deny for \(session.unresolvedChoiceGroups.count) choice pair(s)", systemImage: "hand.point.up.left.fill")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(unsignedSigs) { sf in
+                                let isChecked = session.selectedSignFields.contains(sf.name)
+                                let isChoice = sf.sig_role == "signer_choice" && !(sf.exclusive_group ?? "").isEmpty
+                                let isOther = sf.sig_role == "other_party"
+                                Button {
+                                    vm.toggleSignatureField(sf.name)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Image(systemName: isChoice
+                                            ? (isChecked ? "largecircle.fill.circle" : "circle")
+                                            : (isChecked ? "checkmark.square.fill" : "square"))
+                                            .font(.caption)
+                                            .foregroundStyle(isChecked ? Color.accentColor : (isOther ? Color.secondary.opacity(0.6) : Color.secondary))
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(sf.displayLabel)
+                                                .font(.caption2.weight(isChecked ? .semibold : .regular))
+                                                .foregroundStyle(isOther && !isChecked ? .secondary : .primary)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                            HStack(spacing: 4) {
+                                                if sf.sig_polarity == "grant" {
+                                                    Text("Grant")
+                                                        .font(.system(size: 9, weight: .semibold))
+                                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                                        .background(Capsule().fill(Color.green.opacity(0.18)))
+                                                        .foregroundStyle(.green)
+                                                } else if sf.sig_polarity == "deny" {
+                                                    Text("Deny")
+                                                        .font(.system(size: 9, weight: .semibold))
+                                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                                        .background(Capsule().fill(Color.orange.opacity(0.18)))
+                                                        .foregroundStyle(.orange)
+                                                } else if isOther {
+                                                    Text("Other party / Staff")
+                                                        .font(.system(size: 9, weight: .medium))
+                                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Text(sf.name)
+                                                    .font(.system(size: 9).monospaced())
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.vertical, 3)
+                                    .padding(.horizontal, 5)
+                                    .background(RoundedRectangle(cornerRadius: 5).fill(isChecked ? Color.accentColor.opacity(0.10) : Color.clear))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(session.isBlocked || session.signedOutputURL != nil)
                             }
                         }
-                    )) {
-                        ForEach(session.signatureFields.filter { $0.signature == nil }) { sf in
-                            Text(sf.displayLabel).tag(sf.name)
-                        }
-                        if let p = session.placedSignature {
-                            Text("Placed Box (Page \(p.page + 1))").tag("__placed__")
-                        } else {
-                            Text("No Target Selected").tag("__placed__")
-                        }
                     }
-                    .labelsHidden()
-                    .controlSize(.small)
+                    .frame(maxHeight: 190)
+                } else {
+                    Text("Signature Target")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
 
-                    Button {
-                        vm.activeTool = .drawSignature
-                    } label: {
-                        Image(systemName: "rectangle.dashed")
+                    HStack(spacing: 6) {
+                        Picker("Target", selection: Binding(
+                            get: { session.selectedSignField ?? "__placed__" },
+                            set: { choice in
+                                if choice == "__placed__" {
+                                    vm.selectSignatureField(nil)
+                                } else {
+                                    vm.selectSignatureField(choice)
+                                }
+                            }
+                        )) {
+                            ForEach(unsignedSigs) { sf in
+                                Text(sf.displayLabel).tag(sf.name)
+                            }
+                            if let p = session.placedSignature {
+                                Text("Placed Box (Page \(p.page + 1))").tag("__placed__")
+                            } else {
+                                Text("No Target Selected").tag("__placed__")
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+
+                        Button {
+                            vm.activeTool = .drawSignature
+                        } label: {
+                            Image(systemName: "rectangle.dashed")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Draw custom signature placement box on page")
+                        .disabled(session.isBlocked || session.signedOutputURL != nil)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Draw custom signature placement box on page")
-                    .disabled(session.isBlocked || session.signedOutputURL != nil)
                 }
 
                 TextField("Signing Reason (optional)", text: $vm.signReason)
@@ -916,9 +1003,13 @@ private struct PreSignReviewSheet: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("Review Before Signing", systemImage: "checkmark.shield.fill")
+                    let sigCount = max(1, prep.where_boxes?.count ?? 1)
+                    Label(sigCount > 1 ? "Review Before Signing (\(sigCount) Signature Fields)" : "Review Before Signing",
+                          systemImage: "checkmark.shield.fill")
                         .font(.title3.weight(.semibold))
-                    Text("What you see below is the exact private snapshot that will be signed, with your CAC or your saved signature.")
+                    Text(sigCount > 1
+                         ? "All \(sigCount) selected signature fields will be signed sequentially into one verified PDF."
+                         : "What you see below is the exact private snapshot that will be signed, with your CAC or your saved signature.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

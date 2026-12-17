@@ -47,6 +47,9 @@ def cli(argv=None):
     if argv[:1] == ["--desktop-worker"]:
         import cac_sign_desktop
         return cac_sign_desktop.main(argv[1:])
+    if argv[:1] == ["--mcp"]:
+        import cac_sign_mcp
+        return cac_sign_mcp.main(argv[1:])
     if argv[:1] == ["--setup"]:
         return setup(argv[1:])
     if argv[:1] == ["--quick-action"]:

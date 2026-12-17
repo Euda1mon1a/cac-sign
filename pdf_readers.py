@@ -80,9 +80,11 @@ def _differs(png_a, png_b, mask=None):
         return True
     diff = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 24 else 0)
     if mask:
-        l, t, r, btm = mask
+        boxes = mask if isinstance(mask[0], (list, tuple)) else [mask]
         W, H = diff.size
-        ImageDraw.Draw(diff).rectangle([l * W - 4, t * H - 4, r * W + 4, btm * H + 4], fill=0)
+        draw = ImageDraw.Draw(diff)
+        for l, t, r, btm in boxes:
+            draw.rectangle([l * W - 4, t * H - 4, r * W + 4, btm * H + 4], fill=0)
     return diff.getbbox() is not None
 
 

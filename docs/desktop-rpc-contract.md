@@ -49,14 +49,14 @@ Shared Phase 0 interface contract between:
       "signed_before": [{"when": "25 Nov 2026 09:00", "name": "a_signed.pdf"}]
     }
     ```
-  - **Important normalization for `FormFieldModel`:** For `kind == "radio"`, emit `"options": ["Opt1", "Opt2"]`; for `kind == "choice"`, emit `"choice_options": [{"value": "...", "label": "..."}]` so Swift `Codable` decodes both cleanly without polymorphic array ambiguity.
+  - **Important normalization for `FormFieldModel`:** For `kind == "radio"`, emit `"options": ["Opt1", "Opt2"]`; for `kind == "choice"`, emit `"choice_options": [{"value": "...", "label": "..."}]` so Swift `Codable` decodes both cleanly without polymorphic array ambiguity. For `kind == "signature"`, spatial context extraction enriches unlabeled widgets with `label`, `sig_role` (`"signer_required"` | `"signer_choice"` | `"other_party"`), optional `exclusive_group`, `sig_polarity` (`"grant"` | `"deny"` | `"none"`), and `sig_context`.
 
 ### `fill_copy`
 - Request: `{"op": "fill_copy", "pdf_path": "/abs/a.pdf", "values": {"Name": "Val"}, "additions": [{"name": "AddedText1", "kind": "text", "label": "Name", "page": 0, "box": [0.1, 0.2, 0.4, 0.24]}]}`
 - Response `data`: `{"saved": true, "output": "/abs/a_filled.pdf", "name": "a_filled.pdf", "text": "..."}` (or `{"saved": false, "text": "reason"}`).
 
 ### `prepare`
-- Request: `{"op": "prepare", "pdf_path": "/abs/a.pdf", "values": {...}, "additions": [...], "mode": "field" | "place", "field": "Signature", "page": 0, "box": [0.1, 0.8, 0.4, 0.86], "opensc": false}`
+- Request: `{"op": "prepare", "pdf_path": "/abs/a.pdf", "values": {...}, "additions": [...], "mode": "field" | "place", "field": "Signature", "fields": ["Signature1", "Signature2"], "page": 0, "box": [0.1, 0.8, 0.4, 0.86], "opensc": false}` (optional `fields` signs multiple native `/Sig` widgets sequentially into one verified PDF).
 - Response `data`:
   ```json
   {
@@ -65,6 +65,7 @@ Shared Phase 0 interface contract between:
     "stage_path": "/private/.../stage-xxx.pdf",
     "pages": 1,
     "where": {"page": 0, "box": [0.1, 0.8, 0.4, 0.86]},
+    "where_boxes": [{"page": 0, "box": [0.1, 0.8, 0.4, 0.86]}],
     "changes": [{"name": "Date", "from": "(blank)", "to": "25 NOV 2026", "flags": []}],
     "warnings": [],
     "signed_before": [],

@@ -3,11 +3,13 @@ import SwiftUI
 
 public struct PostSignActionBar: View {
     public let session: DocumentSession
+    public var onContinueSigning: (() -> Void)?
     @State private var showQuickLookSheet: Bool = false
     @State private var showNoMailAlert: Bool = false
 
-    public init(session: DocumentSession) {
+    public init(session: DocumentSession, onContinueSigning: (() -> Void)? = nil) {
         self.session = session
+        self.onContinueSigning = onContinueSigning
     }
 
     public var body: some View {
@@ -40,6 +42,16 @@ public struct PostSignActionBar: View {
                     Spacer(minLength: 8)
 
                     draggablePill(for: signedURL)
+
+                    if session.remainingUnsignedSignatureCount > 0, let onContinueSigning {
+                        Button {
+                            onContinueSigning()
+                        } label: {
+                            Label("Sign Another Field…", systemImage: "signature")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
 
                     Button {
                         showQuickLookSheet = true

@@ -15,6 +15,7 @@ public struct DocumentSession: Identifiable, Equatable {
     public var patientApplied: [String: FormValue]
     public var advisoryFields: Set<String>
     public var selectedSignField: String?
+    public var selectedSignFields: [String]
     public var placedSignature: SuggestedSignatureBox?
     public var signedOutputURL: URL?
     public var signedSummaries: [SignatureSummary]
@@ -36,8 +37,19 @@ public struct DocumentSession: Identifiable, Equatable {
         self.originalValues = origValues
         self.patientApplied = [:]
         self.advisoryFields = []
-        self.selectedSignField = inspected.sign_target
-        if inspected.sign_target == nil {
+        let unsignedSigs = inspected.fields.filter { $0.kind == "signature" && $0.signature == nil && !$0.locked }
+        if let target = inspected.sign_target, !target.isEmpty {
+            self.selectedSignFields = [target]
+        } else if unsignedSigs.count >= 2 {
+            // Pre-check only explicitly required signer slots; never pre-check other_party or Grant/Deny choice pairs.
+            self.selectedSignFields = unsignedSigs
+                .filter { $0.sig_role == "signer_required" }
+                .map(\.name)
+        } else {
+            self.selectedSignFields = []
+        }
+        self.selectedSignField = self.selectedSignFields.first
+        if self.selectedSignFields.isEmpty {
             self.placedSignature = inspected.suggested_signature
         } else {
             self.placedSignature = nil
@@ -57,6 +69,7 @@ public struct DocumentSession: Identifiable, Equatable {
         lhs.patientApplied == rhs.patientApplied &&
         lhs.advisoryFields == rhs.advisoryFields &&
         lhs.selectedSignField == rhs.selectedSignField &&
+        lhs.selectedSignFields == rhs.selectedSignFields &&
         lhs.placedSignature == rhs.placedSignature &&
         lhs.signedOutputURL == rhs.signedOutputURL &&
         lhs.signedSummaries == rhs.signedSummaries &&
@@ -70,15 +83,43 @@ public struct DocumentSession: Identifiable, Equatable {
     }
 
     public var hasSignTarget: Bool {
+        if !selectedSignFields.isEmpty {
+            return true
+        }
         if let sf = selectedSignField, !sf.isEmpty {
             return true
         }
         return placedSignature != nil
     }
 
+    public var unsignedSignatureFields: [FormFieldModel] {
+        signatureFields.filter { $0.signature == nil && !$0.locked }
+    }
+
+    public var unresolvedChoiceGroups: [String] {
+        var groups: [String] = []
+        var byGroup: [String: [FormFieldModel]] = [:]
+        for f in unsignedSignatureFields where f.sig_role == "signer_choice" {
+            if let g = f.exclusive_group, !g.isEmpty {
+                if byGroup[g] == nil { groups.append(g) }
+                byGroup[g, default: []].append(f)
+            }
+        }
+        let chosen = Set(selectedSignFields)
+        return groups.filter { g in
+            !(byGroup[g] ?? []).contains(where: { chosen.contains($0.name) })
+        }
+    }
+
+    public var remainingUnsignedSignatureCount: Int {
+        let doneNames = Set(signedSummaries.map(\.field))
+        return unsignedSignatureFields.filter { !doneNames.contains($0.name) }.count
+    }
+
     public var isReadyForBatchWithoutAck: Bool {
         !isBlocked &&
         hasSignTarget &&
+        unresolvedChoiceGroups.isEmpty &&
         signedOutputURL == nil &&
         inspected.warnings.isEmpty &&
         inspected.signed_before.isEmpty &&
@@ -252,16 +293,25 @@ public final class WorkspaceViewModel: ObservableObject {
             guard !collected.isEmpty else { return }
             let docs = try await DesktopBridge.shared.inspect(paths: collected.map(\.path))
             var firstNewID: UUID?
+            var multiSigIDs: [UUID] = []
             for doc in docs {
                 var session = DocumentSession(inspected: doc)
                 if let ctx = patientContext {
                     applyPatient(ctx, to: &session)
                 }
                 if firstNewID == nil { firstNewID = session.id }
+                if session.unsignedSignatureFields.count >= 2 && !session.isBlocked {
+                    multiSigIDs.append(session.id)
+                }
                 sessions.append(session)
             }
             if let id = firstNewID {
                 selectSession(id: id)
+            }
+            for sid in multiSigIDs {
+                Task { @MainActor [weak self] in
+                    await self?.refineSignatureSlotsWithAppleIntelligence(sessionID: sid)
+                }
             }
         } catch {
             bannerError = error.localizedDescription
@@ -524,6 +574,7 @@ public final class WorkspaceViewModel: ObservableObject {
         if recordUndo {
             pushUndoSnapshot(at: idx)
         }
+        sessions[idx].selectedSignFields = []
         sessions[idx].selectedSignField = nil
         sessions[idx].placedSignature = SuggestedSignatureBox(page: page, box: box, label: "Placed Signature")
         activeTool = .select
@@ -537,7 +588,91 @@ public final class WorkspaceViewModel: ObservableObject {
 
     public func selectSignatureField(_ fieldName: String?) {
         guard let idx = currentSessionIndex else { return }
-        sessions[idx].selectedSignField = fieldName
+        if let fieldName, !fieldName.isEmpty {
+            sessions[idx].selectedSignFields = [fieldName]
+            sessions[idx].selectedSignField = fieldName
+            sessions[idx].placedSignature = nil
+        } else {
+            sessions[idx].selectedSignFields = []
+            sessions[idx].selectedSignField = nil
+        }
+    }
+
+    /// Toggles a signature slot in multi-signature mode, enforcing radio mutual exclusion on exclusive_group pairs.
+    public func toggleSignatureField(_ fieldName: String) {
+        guard let idx = currentSessionIndex,
+              !sessions[idx].isBlocked,
+              sessions[idx].signedOutputURL == nil,
+              let target = sessions[idx].unsignedSignatureFields.first(where: { $0.name == fieldName }) else { return }
+        var chosen = Set(sessions[idx].selectedSignFields)
+        if chosen.contains(fieldName) {
+            chosen.remove(fieldName)
+        } else {
+            if let grp = target.exclusive_group, !grp.isEmpty {
+                for sibling in sessions[idx].unsignedSignatureFields where sibling.exclusive_group == grp {
+                    chosen.remove(sibling.name)
+                }
+            }
+            chosen.insert(fieldName)
+        }
+        // Preserve document order
+        let ordered = sessions[idx].unsignedSignatureFields.map(\.name).filter { chosen.contains($0) }
+        sessions[idx].selectedSignFields = ordered
+        sessions[idx].selectedSignField = ordered.first
+        if !ordered.isEmpty {
+            sessions[idx].placedSignature = nil
+        }
+    }
+
+    public func refineSignatureSlotsWithAppleIntelligence(sessionID: UUID) async {
+        guard AdvisoryFillController.isFoundationModelsAvailable,
+              let idx = sessions.firstIndex(where: { $0.id == sessionID }),
+              !sessions[idx].isBlocked,
+              sessions[idx].signedOutputURL == nil else { return }
+        let title = sessions[idx].inspected.file
+        let sigFields = sessions[idx].unsignedSignatureFields
+        guard sigFields.count >= 2 else { return }
+        let suggestions = await AdvisoryFillController.classifySignatureSlots(formTitle: title, signatureFields: sigFields)
+        guard !suggestions.isEmpty,
+              let liveIdx = sessions.firstIndex(where: { $0.id == sessionID }),
+              sessions[liveIdx].signedOutputURL == nil else { return }
+        var byName: [String: SignatureSlotSuggestion] = [:]
+        for s in suggestions { byName[s.fieldName] = s }
+        for fIdx in sessions[liveIdx].inspected.fields.indices {
+            let nm = sessions[liveIdx].inspected.fields[fIdx].name
+            guard let s = byName[nm] else { continue }
+            sessions[liveIdx].inspected.fields[fIdx].label = s.label
+            sessions[liveIdx].inspected.fields[fIdx].sig_role = s.role
+            sessions[liveIdx].inspected.fields[fIdx].exclusive_group = s.exclusiveGroup
+            sessions[liveIdx].inspected.fields[fIdx].sig_polarity = s.polarity
+        }
+        // Remove any field newly classified as other_party if the user hasn't started signing yet; never auto-add consent choices.
+        let otherSet = Set(suggestions.filter { $0.role == "other_party" }.map(\.fieldName))
+        if !otherSet.isEmpty {
+            sessions[liveIdx].selectedSignFields.removeAll { otherSet.contains($0) }
+            sessions[liveIdx].selectedSignField = sessions[liveIdx].selectedSignFields.first
+        }
+    }
+
+    public func continueSigningOutput(sessionID: UUID) async {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }),
+              let outURL = sessions[idx].signedOutputURL else { return }
+        bannerError = nil
+        isBusy = true
+        busyMessage = "Loading signed copy for additional signatures…"
+        defer { isBusy = false; busyMessage = nil }
+        do {
+            let docs = try await DesktopBridge.shared.inspect(paths: [outURL.path])
+            guard let doc = docs.first else { return }
+            let replacement = DocumentSession(id: sessionID, inspected: doc)
+            if let liveIdx = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[liveIdx] = replacement
+                selectedSessionID = sessionID
+                bannerInfo = "Loaded \(doc.file) — select the next signature field(s) to sign."
+            }
+        } catch {
+            bannerError = error.localizedDescription
+        }
     }
 
     // MARK: - Save Copy, Pre-Sign Prepare, Commit & Batch Signing
@@ -576,21 +711,30 @@ public final class WorkspaceViewModel: ObservableObject {
         }
         let mode: String
         let fieldArg: String?
+        let fieldsArg: [String]?
         let pageArg: Int?
         let boxArg: [Double]?
 
-        if let sf = doc.selectedSignField, !sf.isEmpty {
+        if !doc.selectedSignFields.isEmpty {
+            mode = "field"
+            fieldArg = doc.selectedSignFields.first
+            fieldsArg = doc.selectedSignFields.count > 1 ? doc.selectedSignFields : nil
+            pageArg = nil
+            boxArg = nil
+        } else if let sf = doc.selectedSignField, !sf.isEmpty {
             mode = "field"
             fieldArg = sf
+            fieldsArg = nil
             pageArg = nil
             boxArg = nil
         } else if let placed = doc.placedSignature {
             mode = "place"
             fieldArg = nil
+            fieldsArg = nil
             pageArg = placed.page
             boxArg = placed.box
         } else {
-            bannerError = "Select a signature field or draw a signature box first."
+            bannerError = "Select one or more signature fields or draw a signature box first."
             return
         }
 
@@ -606,6 +750,7 @@ public final class WorkspaceViewModel: ObservableObject {
                 additions: doc.additions,
                 mode: mode,
                 field: fieldArg,
+                fields: fieldsArg,
                 page: pageArg,
                 box: boxArg,
                 opensc: openscEnabled
@@ -749,12 +894,18 @@ public final class WorkspaceViewModel: ObservableObject {
             let doc = sessions[idx]
             let mode: String
             let fieldArg: String?
+            let fieldsArg: [String]?
             let pageArg: Int?
             let boxArg: [Double]?
-            if let sf = doc.selectedSignField, !sf.isEmpty {
-                mode = "field"; fieldArg = sf; pageArg = nil; boxArg = nil
+            if !doc.selectedSignFields.isEmpty {
+                mode = "field"
+                fieldArg = doc.selectedSignFields.first
+                fieldsArg = doc.selectedSignFields.count > 1 ? doc.selectedSignFields : nil
+                pageArg = nil; boxArg = nil
+            } else if let sf = doc.selectedSignField, !sf.isEmpty {
+                mode = "field"; fieldArg = sf; fieldsArg = nil; pageArg = nil; boxArg = nil
             } else if let placed = doc.placedSignature {
-                mode = "place"; fieldArg = nil; pageArg = placed.page; boxArg = placed.box
+                mode = "place"; fieldArg = nil; fieldsArg = nil; pageArg = placed.page; boxArg = placed.box
             } else {
                 continue
             }
@@ -766,6 +917,7 @@ public final class WorkspaceViewModel: ObservableObject {
                     additions: doc.additions,
                     mode: mode,
                     field: fieldArg,
+                    fields: fieldsArg,
                     page: pageArg,
                     box: boxArg,
                     opensc: openscEnabled

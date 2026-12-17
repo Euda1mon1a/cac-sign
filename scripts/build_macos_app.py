@@ -27,6 +27,7 @@ APP_MODULES = (
     "cac_sign.py",
     "cac_signing.py",
     "cac_sign_desktop.py",
+    "cac_sign_mcp.py",
     "cac_sign_editor.py",
     "cac_sign_finder.py",
     "cac_sign_launch.py",

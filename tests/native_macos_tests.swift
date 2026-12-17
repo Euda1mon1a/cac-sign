@@ -647,6 +647,46 @@ private func testMakeIcon(worktreeRoot: URL) throws {
     check(rep.pixelsWide == 1024 && rep.pixelsHigh == 1024, "Expected 1024x1024 icon, got \(rep.pixelsWide)x\(rep.pixelsHigh)")
 }
 
+private func testSignatureSlotSanitization() {
+    let fields: [FormFieldModel] = [
+        FormFieldModel(
+            name: "Signature1", label: "Hold Harmless", kind: "signature", value: .text(""),
+            widgets: [WidgetPlacement(page: 0, box: [0.1, 0.2, 0.4, 0.23])],
+            sig_role: "signer_required", sig_polarity: "none"
+        ),
+        FormFieldModel(
+            name: "Signature2", label: "Media Release — Permission", kind: "signature", value: .text(""),
+            widgets: [WidgetPlacement(page: 0, box: [0.1, 0.3, 0.4, 0.33])],
+            sig_role: "signer_choice", exclusive_group: "media_release", sig_polarity: "grant"
+        ),
+        FormFieldModel(
+            name: "Signature3", label: "Media Release — Denied", kind: "signature", value: .text(""),
+            widgets: [WidgetPlacement(page: 0, box: [0.1, 0.35, 0.4, 0.38])],
+            sig_role: "signer_choice", exclusive_group: "media_release", sig_polarity: "deny"
+        ),
+        FormFieldModel(
+            name: "Signature4", label: "Staff Representative", kind: "signature", value: .text(""),
+            widgets: [WidgetPlacement(page: 0, box: [0.1, 0.5, 0.4, 0.53])],
+            sig_role: "other_party", sig_polarity: "none"
+        ),
+    ]
+
+    // Model attempts to downgrade an exclusive pair to signer_required and promote other_party to signer_required:
+    // sanitizer must preserve deterministic safety boundaries and reject unknown field names.
+    let raw: [SignatureSlotSuggestion] = [
+        SignatureSlotSuggestion(fieldName: "Signature2", label: "Media Release (Grant)", role: "signer_required", exclusiveGroup: nil, polarity: "none"),
+        SignatureSlotSuggestion(fieldName: "Signature4", label: "Staff Rep Witness", role: "signer_required", exclusiveGroup: nil, polarity: "none"),
+        SignatureSlotSuggestion(fieldName: "HallucinatedSig99", label: "Bogus", role: "signer_required", exclusiveGroup: nil, polarity: "none"),
+    ]
+    let sanitized = AdvisoryFillController.sanitizeSignatureSlots(raw, signatureFields: fields)
+    check(sanitized.count == 2, "Must drop unknown field names")
+    check(sanitized[0].fieldName == "Signature2" && sanitized[0].role == "signer_choice" && sanitized[0].exclusiveGroup == "media_release" && sanitized[0].polarity == "grant",
+          "Must preserve deterministic exclusive_group pair and grant polarity")
+    check(sanitized[0].label == "Media Release (Grant)", "Should accept clean refined label")
+    check(sanitized[1].fieldName == "Signature4" && sanitized[1].role == "other_party",
+          "Must preserve deterministic other_party boundary")
+}
+
 @main
 struct NativeMacOSTests {
     static func main() async throws {
@@ -658,6 +698,7 @@ struct NativeMacOSTests {
         testPatientClipboardAndSuggestions()
         testTokenMonitorAndCertRanking()
         try await testAdvisoryFillController()
+        testSignatureSlotSanitization()
         try testServicesProvider()
         try await testDesktopBridge()
         try testMakeIcon(worktreeRoot: worktreeRoot)

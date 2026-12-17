@@ -128,6 +128,10 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
     public var proposed: FormValue?
     public var added: Bool?
     public var detected: Bool?
+    public var sig_role: String?
+    public var exclusive_group: String?
+    public var sig_polarity: String?
+    public var sig_context: String?
 
     public init(
         name: String,
@@ -147,7 +151,11 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
         signature: SignatureSummary? = nil,
         proposed: FormValue? = nil,
         added: Bool? = nil,
-        detected: Bool? = nil
+        detected: Bool? = nil,
+        sig_role: String? = nil,
+        exclusive_group: String? = nil,
+        sig_polarity: String? = nil,
+        sig_context: String? = nil
     ) {
         self.name = name
         self.label = label
@@ -167,6 +175,10 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
         self.proposed = proposed
         self.added = added
         self.detected = detected
+        self.sig_role = sig_role
+        self.exclusive_group = exclusive_group
+        self.sig_polarity = sig_polarity
+        self.sig_context = sig_context
     }
 
     public var displayLabel: String {
@@ -280,11 +292,34 @@ public struct PrepareResult: Codable, Equatable, Sendable {
     public let stage_path: String?
     public let pages: Int?
     public let `where`: SuggestedSignatureBox?
+    public let where_boxes: [SuggestedSignatureBox]?
     public let changes: [PreparedChange]?
     public let warnings: [String]?
     public let signed_before: [PriorSignNote]?
     public let needs_ack: Bool?
     public let text: String?
+}
+
+public struct SignatureSlotSuggestion: Equatable, Hashable, Sendable {
+    public let fieldName: String
+    public let label: String
+    public let role: String
+    public let exclusiveGroup: String?
+    public let polarity: String
+
+    public init(
+        fieldName: String,
+        label: String,
+        role: String,
+        exclusiveGroup: String? = nil,
+        polarity: String = "none"
+    ) {
+        self.fieldName = fieldName
+        self.label = label
+        self.role = role
+        self.exclusiveGroup = exclusiveGroup
+        self.polarity = polarity
+    }
 }
 
 public struct CommitResult: Codable, Equatable, Sendable {
