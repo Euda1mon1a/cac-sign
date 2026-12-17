@@ -236,6 +236,33 @@ def _cg_view(doc):
     return out
 
 
+def _views_agree(left, right, rect_tol=0.02):
+    """Return True if two per-page (content_hash, annots) reader views agree.
+
+    Page content digests, annotation counts, subtypes, flags, appearance states, and
+    appearance digests must match identically. Annotation /Rect coordinates allow a tiny
+    sub-pixel tolerance (default 0.02 pt) so IEEE-754 1-ULP differences on `.xx5`
+    coordinates (e.g. pikepdf vs CoreGraphics) do not cross a 2-decimal rounding cliff.
+    """
+    if len(left) != len(right):
+        return False
+    for (lc, la), (rc, ra) in zip(left, right):
+        if lc != rc or len(la) != len(ra):
+            return False
+        for a, b in zip(la, ra):
+            if a == b:
+                continue
+            if a is None or b is None:
+                return False
+            if a[0] != b[0] or a[2] != b[2] or a[3] != b[3] or a[4] != b[4]:
+                return False
+            if len(a[1]) != len(b[1]):
+                return False
+            if any(abs(x - y) > rect_tol for x, y in zip(a[1], b[1])):
+                return False
+    return True
+
+
 def _pyhanko_pages(reader):
     out = []
 
@@ -639,7 +666,7 @@ def _reader_problems(path, *stat_key):
         problems.append("it uses hybrid cross-reference tables, which readers resolve differently")
     if len(pages) != q_pages:
         problems.append(f"qpdf sees {q_pages} page(s) but pyHanko sees {len(pages)}")
-    elif h_annots != q_annots or h_view != q_view:
+    elif h_annots != q_annots or not _views_agree(h_view, q_view):
         problems.append("qpdf and pyHanko disagree on the page content or the annotations (fields, stamps)")
     if h_fields != q_fields:
         odd = sorted(set(h_fields) ^ set(q_fields)) or [n for n in h_fields if h_fields[n] != q_fields.get(n)]
@@ -656,7 +683,7 @@ def _reader_problems(path, *stat_key):
     cg = _cg_doc(data)
     if cg is None or Quartz.CGPDFDocumentGetNumberOfPages(cg) != q_pages:
         problems.append("Apple's PDF reader and qpdf disagree on the pages")
-    elif _cg_view(cg) != q_view:
+    elif not _views_agree(_cg_view(cg), q_view):
         problems.append("Apple's PDF reader and qpdf disagree on the page content or the annotations")
     else:
         resaved_cg = _cg_doc(resaved)

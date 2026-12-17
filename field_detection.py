@@ -101,9 +101,37 @@ def _text_line_spans(page, text, geo, to_display):
     ]
 
 
+def _below_captions_for_blank(blank_box, spans):
+    """Find caption spans sitting directly beneath an unlabeled horizontal underscore blank."""
+    bx0, by0, bx1, by1 = blank_box
+    if bx1 - bx0 > 0.80:
+        return []
+    hits = []
+    for tb, txt in spans:
+        vgap = tb[1] - by1
+        if not (-0.006 <= vgap <= 0.028) or tb[1] <= by0 + 0.004:
+            continue
+        if tb[0] < bx0 - 0.03 or tb[2] > bx1 + 0.08:
+            continue
+        raw = txt.strip()
+        if raw.isupper() and len(raw) <= 20:
+            continue
+        lbl = _label(raw)
+        if not lbl or len(lbl) > 60 or not any(c.isalpha() for c in lbl) or ". " in lbl:
+            continue
+        hits.append((tb[1], tb[0], tb, lbl))
+    if not hits:
+        return []
+    min_y = min(h[0] for h in hits)
+    row = [h for h in hits if abs(h[0] - min_y) <= 0.012]
+    row.sort(key=lambda h: h[1])
+    return [(h[2], h[3]) for h in row]
+
+
 def _detect_selectable_text(page, text, pi, geo, to_display, existing_widgets):
     out = []
     offset, previous = 0, ""
+    spans = None
     for line in text.splitlines(keepends=True):
         matches = [(m, False) for m in BLANK.finditer(line)]
         matches.extend((m, True) for m in ASCII_CHECKBOX.finditer(line))
@@ -113,6 +141,16 @@ def _detect_selectable_text(page, text, pi, geo, to_display, existing_widgets):
             checkbox = is_ascii_cb or token in ("\u2610", "\u25a1")
             prefix = BLANK.split(line[:match.start()])[-1]
             label = _label(prefix)
+            start, end = offset + match.start(), offset + match.end()
+            selection = page.selectionForRange_(_range(text, start, end))
+            if selection is None:
+                continue
+            bounds = selection.boundsForPage_(page)
+            x, y, width, height = (float(bounds.origin.x), float(bounds.origin.y),
+                                   float(bounds.size.width), float(bounds.size.height))
+            if width <= 0 or height <= 0:
+                continue
+
             if checkbox:
                 following = text[offset + match.end():].splitlines()
                 first_chunk = following[0] if following else ""
@@ -123,31 +161,58 @@ def _detect_selectable_text(page, text, pi, geo, to_display, existing_widgets):
                     label = _label(re.split(r"(?<=[.!?])\s+", " ".join(following[:2]), maxsplit=1)[0])
                 if not label or not any(c.isalpha() for c in label):
                     continue
-                kind = "checkbox"
-            else:
-                if not label and previous.rstrip().endswith(":"):
-                    label = _label(previous)
-                if not label or len(label) > 90 or not any(c.isalpha() for c in label):
-                    continue
-                kind = "signature" if SIGNATURE.search(label) else "text"
-            start, end = offset + match.start(), offset + match.end()
-            selection = page.selectionForRange_(_range(text, start, end))
-            if selection is None:
-                continue
-            bounds = selection.boundsForPage_(page)
-            x, y, width, height = (float(bounds.origin.x), float(bounds.origin.y),
-                                   float(bounds.size.width), float(bounds.size.height))
-            if width <= 0 or height <= 0:
-                continue
-            if checkbox:
                 side = min(width, height)
                 rect = [x, y + (height - side) / 2, x + side, y + (height + side) / 2]
-            else:
-                rect = [x + 1, y + 1, x + width - 1, y + height + (8 if kind == "signature" else 5)]
-            box = _clamp_box(to_display(geo, rect))
-            if not box or _already_covered(box, pi, existing_widgets, out):
+                box = _clamp_box(to_display(geo, rect))
+                if not box or _already_covered(box, pi, existing_widgets, out):
+                    continue
+                out.append({"kind": "checkbox", "label": label or "Checkbox", "page": pi, "box": box})
                 continue
-            out.append({"kind": kind, "label": label or "Checkbox", "page": pi, "box": box})
+
+            # Optional parenthetical hint immediately after a tiny inline prefix (e.g. "I, ____(printed name)")
+            if label and len(label) <= 3:
+                hint = re.match(r"\s*\(([^()]{2,40})\)", line[match.end():])
+                if hint and any(c.isalpha() for c in hint.group(1)):
+                    label = _label(hint.group(1))
+            if not label and previous.rstrip().endswith(":"):
+                label = _label(previous)
+
+            if label and len(label) <= 90 and any(c.isalpha() for c in label):
+                kind = "signature" if SIGNATURE.search(label) else "text"
+                rect = [x + 1, y + 1, x + width - 1, y + height + (8 if kind == "signature" else 5)]
+                box = _clamp_box(to_display(geo, rect))
+                if not box or _already_covered(box, pi, existing_widgets, out):
+                    continue
+                out.append({"kind": kind, "label": label, "page": pi, "box": box})
+                continue
+
+            # Standalone underscore blank with caption(s) directly below (e.g. "Child's Name",
+            # or a wide line over "Sponsor's Signature    Date").
+            if label:
+                continue
+            text_box = _clamp_box(to_display(geo, [x + 1, y + 1, x + width - 1, y + height + 5]))
+            sig_box = _clamp_box(to_display(geo, [x + 1, y + 1, x + width - 1, y + height + 8]))
+            if not text_box or not sig_box:
+                continue
+            if spans is None:
+                spans = _text_line_spans(page, text, geo, to_display)
+            captions = _below_captions_for_blank(text_box, spans)
+            if not captions:
+                continue
+            for ci, (cap_tb, cap_label) in enumerate(captions):
+                kind = "signature" if SIGNATURE.search(cap_label) else "text"
+                base = sig_box if kind == "signature" else text_box
+                if len(captions) == 1:
+                    seg_box = base
+                else:
+                    seg_l = base[0] if ci == 0 else max(base[0], cap_tb[0] - 0.005)
+                    seg_r = base[2] if ci == len(captions) - 1 else min(base[2], captions[ci + 1][0][0] - 0.015)
+                    if seg_r - seg_l < 0.04:
+                        continue
+                    seg_box = _clamp_box([seg_l, base[1], seg_r, base[3]])
+                if not seg_box or _already_covered(seg_box, pi, existing_widgets, out):
+                    continue
+                out.append({"kind": kind, "label": cap_label, "page": pi, "box": seg_box})
         if line.strip() and line.strip() != "\ufffc":
             previous = line.strip()
         offset += len(line)
