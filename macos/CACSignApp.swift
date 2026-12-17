@@ -211,6 +211,19 @@ public struct CACSignApp: App {
                     .keyboardShortcut("-", modifiers: .command)
                 Button("Actual Size (100%)") { vm.resetZoom() }
                     .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                Button(vm.showQueueSidebar ? "Hide Queue Sidebar" : "Show Queue Sidebar") {
+                    vm.showQueueSidebar.toggle()
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+
+                Button(vm.showInspector ? "Hide Inspector" : "Show Inspector") {
+                    vm.showInspector.toggle()
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(vm.currentSession == nil)
             }
         }
 

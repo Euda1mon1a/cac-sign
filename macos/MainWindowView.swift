@@ -47,19 +47,23 @@ public struct MainWindowView: View {
             }
 
             HStack(spacing: 0) {
-                QueueSidebarView(vm: vm, isDropTargeted: $isDropTargeted)
-                    .frame(width: 236)
+                if vm.showQueueSidebar {
+                    QueueSidebarView(vm: vm, isDropTargeted: $isDropTargeted)
+                        .frame(width: 228)
 
-                Divider()
+                    Divider()
+                }
 
                 if let session = vm.currentSession {
                     CenterDocumentPane(vm: vm, session: session)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    Divider()
+                    if vm.showInspector {
+                        Divider()
 
-                    RightFieldInspectorView(vm: vm, session: session)
-                        .frame(width: 316)
+                        RightFieldInspectorView(vm: vm, session: session)
+                            .frame(width: 304)
+                    }
                 } else {
                     EmptyDropWorkspaceView(vm: vm, isDropTargeted: $isDropTargeted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -132,65 +136,64 @@ private struct WorkspaceHeaderToolbar: View {
     @Binding var showCardPopover: Bool
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                cardStatusPill
-
-                personaMenu
-
-                patientControl
-
-                Spacer(minLength: 6)
-
-                Button {
-                    vm.fillAllMatched()
-                } label: {
-                    Label("Fill Matched (⌘K)", systemImage: "wand.and.rays")
+        HStack(spacing: 8) {
+            Button {
+                vm.showQueueSidebar.toggle()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "sidebar.left")
+                    if vm.sessions.count >= 2 && !vm.showQueueSidebar {
+                        Text("\(vm.sessions.count)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(vm.currentSession == nil || vm.isBusy)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help(vm.showQueueSidebar ? "Hide Queue Sidebar (⌘\\)" : "Show Queue Sidebar (⌘\\)")
 
-                Button {
-                    vm.showAdvisoryNoteSheet = true
-                } label: {
-                    Label("Suggest from Note…", systemImage: "sparkles")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(vm.currentSession == nil || vm.isBusy)
+            cardStatusPill
 
-                Button {
-                    vm.showProfileBuilderSheet = true
-                } label: {
-                    Label("Remember Form…", systemImage: "bookmark")
+            if let pat = vm.patientContext {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.text.rectangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.teal)
+                    Text("\(pat.displayName) (RAM)")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Button {
+                        vm.clearPatient()
+                    } label: {
+                        Text("×")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear ephemeral patient demographics from RAM")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(vm.currentSession == nil)
-
-                SettingsLink {
-                    Image(systemName: "gearshape")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Signer Settings & Diagnostics (⌘,)")
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(Capsule().fill(Color.teal.opacity(0.15)))
+                .overlay(Capsule().strokeBorder(Color.teal.opacity(0.45), lineWidth: 1))
             }
 
-            HStack(spacing: 10) {
+            Spacer(minLength: 8)
+
+            if vm.currentSession != nil {
                 Picker("Tool", selection: $vm.activeTool) {
                     Text("Select").tag(CanvasTool.select)
                     Text("Text").tag(CanvasTool.addText)
                     Text("Check").tag(CanvasTool.addCheck)
-                    Text("Sig Box").tag(CanvasTool.drawSignature)
+                    Text("Sig").tag(CanvasTool.drawSignature)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 240)
-                .disabled(vm.currentSession == nil || (vm.currentSession?.isBlocked ?? false))
+                .frame(width: 212)
+                .disabled(vm.currentSession?.isBlocked ?? false)
 
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {
                     Button { vm.adjustZoom(delta: -0.15) } label: {
                         Image(systemName: "minus.magnifyingglass")
                     }
@@ -210,47 +213,121 @@ private struct WorkspaceHeaderToolbar: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+            }
 
-                if vm.isBusy, let msg = vm.busyMessage {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+            if vm.isBusy, let msg = vm.busyMessage {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.small)
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if let session = vm.currentSession {
+                Menu {
+                    Button {
+                        vm.fillAllMatched()
+                    } label: {
+                        Label("Fill Matched Blank Fields (⌘K)", systemImage: "wand.and.rays")
                     }
-                }
+                    .disabled(vm.isBusy)
 
-                Spacer(minLength: 6)
+                    Divider()
 
-                Button {
-                    Task { await vm.saveFilledCopy() }
+                    Button {
+                        vm.pastePatientFromClipboard()
+                    } label: {
+                        Label("Paste Patient from Clipboard (⇧⌘V)", systemImage: "doc.on.clipboard")
+                    }
+
+                    Button {
+                        vm.patientPasteDraft = ""
+                        vm.showPatientPasteSheet = true
+                    } label: {
+                        Label("Enter Patient Text…", systemImage: "person.text.rectangle")
+                    }
+
+                    Button {
+                        vm.showAdvisoryNoteSheet = true
+                    } label: {
+                        Label("Suggest from Note…", systemImage: "sparkles")
+                    }
+                    .disabled(vm.isBusy)
+
+                    Divider()
+
+                    Button {
+                        vm.showProfileBuilderSheet = true
+                    } label: {
+                        Label("Remember Form Profile…", systemImage: "bookmark")
+                    }
+
+                    if vm.personasState.personas.count > 1 {
+                        Menu("Signer Persona") {
+                            ForEach(vm.personasState.personas) { p in
+                                Button {
+                                    Task { await vm.selectActivePersona(id: p.id) }
+                                } label: {
+                                    if p.id == vm.personasState.active_id {
+                                        Label(p.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(p.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        Task { await vm.saveFilledCopy() }
+                    } label: {
+                        Label("Save Filled Copy (⌘S)", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(vm.isBusy)
                 } label: {
-                    Label("Save Filled Copy", systemImage: "square.and.arrow.down")
+                    Label("Fill", systemImage: "wand.and.rays")
+                        .font(.caption.weight(.medium))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .disabled(vm.currentSession == nil || vm.isBusy)
+                .controlSize(.small)
+                .disabled(vm.isBusy)
 
+                let signCount = session.selectedSignFields.count
                 Button {
                     Task { await vm.beginSignReview() }
                 } label: {
-                    Label("Review & Sign…", systemImage: "signature")
+                    Label(signCount > 1 ? "Review & Sign (\(signCount))…" : "Review & Sign…", systemImage: "signature")
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .controlSize(.small)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(
-                    vm.currentSession == nil ||
-                    (vm.currentSession?.isBlocked ?? true) ||
-                    !(vm.currentSession?.hasSignTarget ?? false) ||
-                    vm.isBusy
-                )
+                .disabled(session.isBlocked || !session.hasSignTarget || vm.isBusy)
+
+                Button {
+                    vm.showInspector.toggle()
+                } label: {
+                    Image(systemName: "sidebar.right")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(vm.showInspector ? "Hide Inspector (⌘I)" : "Show Fields & Signatures (⌘I)")
             }
+
+            SettingsLink {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Settings (⌘,)")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .background(.ultraThinMaterial)
     }
 
@@ -258,14 +335,13 @@ private struct WorkspaceHeaderToolbar: View {
         let (title, color, icon): (String, Color, String) = {
             switch tokenMonitor.status.readiness {
             case .ready:
-                let cn = tokenMonitor.status.preferredCert?.commonName ?? "CAC Ready"
-                return (cn, .green, "checkmark.shield.fill")
+                return ("CAC Ready", .green, "checkmark.shield.fill")
             case .expiringSoon(let d):
-                return ("CAC Expiring (\(d)d)", .orange, "exclamationmark.shield.fill")
+                return ("CAC (\(d)d)", .orange, "exclamationmark.shield.fill")
             case .noCard:
-                return ("No CAC Card", .secondary, "creditcard")
+                return ("No CAC", .secondary, "creditcard")
             case .untrustedRoots:
-                return ("DoD Roots Untrusted", .red, "xmark.shield.fill")
+                return ("Roots Untrusted", .red, "xmark.shield.fill")
             case .error:
                 return ("Card Error", .red, "exclamationmark.triangle.fill")
             }
@@ -330,70 +406,6 @@ private struct WorkspaceHeaderToolbar: View {
             }
             .padding(12)
             .frame(width: 340)
-        }
-    }
-
-    private var personaMenu: some View {
-        Menu {
-            ForEach(vm.personasState.personas) { p in
-                Button {
-                    Task { await vm.selectActivePersona(id: p.id) }
-                } label: {
-                    if p.id == vm.personasState.active_id {
-                        Label(p.name, systemImage: "checkmark")
-                    } else {
-                        Text(p.name)
-                    }
-                }
-            }
-        } label: {
-            Label(vm.personasState.activePersona?.name ?? "Primary Signer", systemImage: "person.crop.circle")
-                .font(.caption)
-        }
-        .controlSize(.small)
-        .frame(maxWidth: 170)
-    }
-
-    @ViewBuilder
-    private var patientControl: some View {
-        if let pat = vm.patientContext {
-            HStack(spacing: 5) {
-                Image(systemName: "person.text.rectangle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.teal)
-                Text("Patient: \(pat.displayName) (RAM Only)")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                Button {
-                    vm.clearPatient()
-                } label: {
-                    Text("×")
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 4)
-                }
-                .buttonStyle(.plain)
-                .help("Clear ephemeral patient demographics from RAM")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(Color.teal.opacity(0.15)))
-            .overlay(Capsule().strokeBorder(Color.teal.opacity(0.45), lineWidth: 1))
-        } else {
-            Menu {
-                Button("Paste Patient from Clipboard") {
-                    vm.pastePatientFromClipboard()
-                }
-                Button("Enter / Paste Demographics Text…") {
-                    vm.patientPasteDraft = ""
-                    vm.showPatientPasteSheet = true
-                }
-            } label: {
-                Label("Paste Patient", systemImage: "doc.on.clipboard")
-                    .font(.caption)
-            } primaryAction: {
-                vm.pastePatientFromClipboard()
-            }
-            .controlSize(.small)
         }
     }
 }
@@ -471,27 +483,29 @@ private struct QueueSidebarView: View {
                 .padding(8)
             }
 
-            Divider()
+            if vm.sessions.count >= 2 {
+                Divider()
 
-            VStack(spacing: 6) {
-                if vm.openscEnabled {
-                    SecureField("OpenSC Batch PIN", text: $vm.openscPIN)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
+                VStack(spacing: 6) {
+                    if vm.openscEnabled {
+                        SecureField("OpenSC Batch PIN", text: $vm.openscPIN)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                    }
+                    let readyN = vm.batchReadyCount
+                    Button {
+                        Task { await vm.batchSignReady() }
+                    } label: {
+                        Label("Batch Sign Ready (\(readyN))", systemImage: "checkmark.seal.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(readyN == 0 || vm.isBusy)
+                    .help("Sequentially signs queue items with no unresolved choices or warnings; stops immediately on cancel or PIN error.")
                 }
-                let readyN = vm.batchReadyCount
-                Button {
-                    Task { await vm.batchSignReady() }
-                } label: {
-                    Label("Batch Sign Ready (\(readyN))", systemImage: "checkmark.seal.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(readyN == 0 || vm.isBusy)
-                .help("Sequentially signs queue items that have no unacknowledged warnings; stops immediately on cancel or PIN error.")
+                .padding(10)
             }
-            .padding(10)
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -500,6 +514,7 @@ private struct QueueSidebarView: View {
         let (label, color): (String, Color) = {
             if item.signedOutputURL != nil { return ("Signed", .green) }
             if item.isBlocked { return ("Blocked", .red) }
+            if !item.unresolvedChoiceGroups.isEmpty { return ("Choice", .orange) }
             if !item.inspected.warnings.isEmpty || !item.advisoryFields.isEmpty { return ("Review", .orange) }
             if item.hasSignTarget { return ("Ready", .blue) }
             return ("Needs Sig", .secondary)
@@ -518,46 +533,29 @@ private struct EmptyDropWorkspaceView: View {
     @Binding var isDropTargeted: Bool
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "doc.badge.gearshape")
-                .font(.system(size: 52, weight: .light))
+        VStack(spacing: 16) {
+            Image(systemName: "doc.badge.plus")
+                .font(.system(size: 46, weight: .light))
                 .foregroundStyle(isDropTargeted ? Color.accentColor : Color.secondary)
 
-            VStack(spacing: 6) {
-                Text("Drop PDF or Word (.docx) Form Here")
+            VStack(spacing: 5) {
+                Text("Drop a PDF or Word Form")
                     .font(.title2.weight(.semibold))
-                Text("Strict incremental CAC signing • Preserves earlier digital signatures • Ephemeral RAM patient fill")
+                Text("Fill, verify, and CAC-sign locally on this Mac.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
 
-            HStack(spacing: 12) {
-                Button {
-                    CACSignFilePanel.presentOpenPanel(vm: vm)
-                } label: {
-                    Label("⌘O Open Form…", systemImage: "folder")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-
-                Button {
-                    vm.pastePatientFromClipboard()
-                } label: {
-                    Label("⌘V Paste Patient", systemImage: "doc.on.clipboard")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-
-                SettingsLink {
-                    Label("⌘, Signer Settings", systemImage: "person.text.rectangle")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+            Button {
+                CACSignFilePanel.presentOpenPanel(vm: vm)
+            } label: {
+                Label("Open Form…", systemImage: "folder")
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
         }
         .padding(44)
-        .frame(maxWidth: 640, maxHeight: 400)
+        .frame(maxWidth: 500, maxHeight: 320)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
@@ -636,21 +634,9 @@ private struct RightFieldInspectorView: View {
             VStack(alignment: .leading, spacing: 8) {
                 let unsignedSigs = session.unsignedSignatureFields
                 if unsignedSigs.count >= 2 {
-                    HStack {
-                        Text("Signature Targets (\(session.selectedSignFields.count) of \(unsignedSigs.count))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            vm.activeTool = .drawSignature
-                        } label: {
-                            Image(systemName: "rectangle.dashed")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .help("Draw custom signature placement box on page")
-                        .disabled(session.isBlocked || session.signedOutputURL != nil)
-                    }
+                    Text("Signature Targets (\(session.selectedSignFields.count) of \(unsignedSigs.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
 
                     if !session.unresolvedChoiceGroups.isEmpty {
                         Label("Select Grant or Deny for \(session.unresolvedChoiceGroups.count) choice pair(s)", systemImage: "hand.point.up.left.fill")
@@ -722,45 +708,28 @@ private struct RightFieldInspectorView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
-                    HStack(spacing: 6) {
-                        Picker("Target", selection: Binding(
-                            get: { session.selectedSignField ?? "__placed__" },
-                            set: { choice in
-                                if choice == "__placed__" {
-                                    vm.selectSignatureField(nil)
-                                } else {
-                                    vm.selectSignatureField(choice)
-                                }
-                            }
-                        )) {
-                            ForEach(unsignedSigs) { sf in
-                                Text(sf.displayLabel).tag(sf.name)
-                            }
-                            if let p = session.placedSignature {
-                                Text("Placed Box (Page \(p.page + 1))").tag("__placed__")
+                    Picker("Target", selection: Binding(
+                        get: { session.selectedSignField ?? "__placed__" },
+                        set: { choice in
+                            if choice == "__placed__" {
+                                vm.selectSignatureField(nil)
                             } else {
-                                Text("No Target Selected").tag("__placed__")
+                                vm.selectSignatureField(choice)
                             }
                         }
-                        .labelsHidden()
-                        .controlSize(.small)
-
-                        Button {
-                            vm.activeTool = .drawSignature
-                        } label: {
-                            Image(systemName: "rectangle.dashed")
+                    )) {
+                        ForEach(unsignedSigs) { sf in
+                            Text(sf.displayLabel).tag(sf.name)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("Draw custom signature placement box on page")
-                        .disabled(session.isBlocked || session.signedOutputURL != nil)
+                        if let p = session.placedSignature {
+                            Text("Placed Box (Page \(p.page + 1))").tag("__placed__")
+                        } else {
+                            Text("No Target Selected").tag("__placed__")
+                        }
                     }
-                }
-
-                TextField("Signing Reason (optional)", text: $vm.signReason)
-                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
                     .controlSize(.small)
-                    .font(.caption)
+                }
 
                 let totalNotices = session.inspected.warnings.count + session.inspected.notes.count + session.inspected.signed_before.count
                 if totalNotices > 0 {
@@ -832,7 +801,7 @@ private struct InspectorFieldRow: View {
                 Text(field.displayLabel)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
-                if party != .other {
+                if vm.patientContext != nil && party != .other {
                     Text(party.rawValue.capitalized)
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(party == .patient ? .teal : .blue)
@@ -854,7 +823,7 @@ private struct InspectorFieldRow: View {
                     .buttonStyle(.plain)
                 }
                 Spacer(minLength: 2)
-                if interactive && field.kind == "text" {
+                if interactive && isSelected && field.kind == "text" {
                     Button("N/A") {
                         vm.selectedFieldName = field.name
                         vm.setFieldValue(field.name, value: .text("N/A"))
@@ -1090,7 +1059,8 @@ private struct PreSignReviewSheet: View {
                         ZStack(alignment: .topLeading) {
                             CGPDFPageView(pdfURL: stageURL, pageIndex: idx)
                                 .frame(width: pSize.width, height: pSize.height)
-                            if let whereBox = prep.`where`, whereBox.page == idx {
+                            let boxesToShow = prep.where_boxes ?? (prep.`where`.map { [$0] } ?? [])
+                            ForEach(Array(boxesToShow.filter { $0.page == idx }.enumerated()), id: \.offset) { _, whereBox in
                                 let r = DisplayBoxGeometry.viewRect(for: whereBox.box, in: pSize)
                                 RoundedRectangle(cornerRadius: 3)
                                     .fill(Color.indigo.opacity(0.18))
@@ -1145,6 +1115,16 @@ private struct PreSignReviewSheet: View {
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.12)))
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Signing Reason (optional)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("e.g., Approved, Parent/Sponsor consent", text: $vm.signReason)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .font(.caption)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {

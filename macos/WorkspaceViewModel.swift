@@ -191,6 +191,8 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var zoomScale: CGFloat = 1.0
     @Published public var selectedFieldName: String?
     @Published public var inspectorBlanksOnly: Bool = false
+    @Published public var showQueueSidebar: Bool = false
+    @Published public var showInspector: Bool = false
 
     @Published public var openscEnabled: Bool = false
     @Published public var openscPIN: String = ""
@@ -305,6 +307,9 @@ public final class WorkspaceViewModel: ObservableObject {
                 }
                 sessions.append(session)
             }
+            if sessions.count >= 2 {
+                showQueueSidebar = true
+            }
             if let id = firstNewID {
                 selectSession(id: id)
             }
@@ -323,6 +328,9 @@ public final class WorkspaceViewModel: ObservableObject {
         selectedFieldName = nil
         if let doc = currentSession {
             signReason = doc.inspected.reason ?? ""
+            if doc.unsignedSignatureFields.count >= 2 || !doc.inspected.warnings.isEmpty {
+                showInspector = true
+            }
         }
     }
 
@@ -330,6 +338,12 @@ public final class WorkspaceViewModel: ObservableObject {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         let wasSelected = (selectedSessionID == id)
         sessions.remove(at: idx)
+        if sessions.count <= 1 {
+            showQueueSidebar = false
+        }
+        if sessions.isEmpty {
+            showInspector = false
+        }
         if wasSelected {
             if sessions.indices.contains(idx) {
                 selectSession(id: sessions[idx].id)
