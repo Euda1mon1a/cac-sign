@@ -4,6 +4,29 @@
 
 ### Added
 
+- **Smart multi-signature slot classification & single-pass signing:** Spatial
+  text extraction around unlabeled `/Sig` fields (with optional on-device
+  `FoundationModels` label refinement under strict deterministic guardrails) labels
+  each slot, marks other-party/staff lines unchecked by default, and pairs adjacent
+  Grant/Deny consent lines into mutually exclusive radio groups. Added CLI `--fields`
+  and `CACSign.app` multi-slot checklist + multi-box review highlighting + post-sign
+  **Sign Another Field…** continuation.
+- **Zero-network local agent tools (`--mcp` and `--tool`):** Added `cac_sign_mcp.py`
+  exposing `inspect_form`, `fill_form`, `render_preview`, `verify_signatures`, and
+  `open_in_app` with zero signing/smart-card/PIN access, `<= 2 KB` lazy-loaded
+  `tools/list` schema, compact `inspect` output (stripping default flags, boxes, and
+  identity autocomplete; supporting `--page` and `--only-blank`), file-path-first
+  preview rendering, and a matching zero-standing-tax `cac-sign --tool` CLI mode.
+- **Simplified `CACSign.app` workspace & native box drawing:** Collapsed the 2-row
+  toolbar into a single row with a consolidated `Fill ▾` menu and progressive-disclosure
+  Queue (`⌘\`) and Inspector (`⌘I`) sidebars. Replaced SwiftUI drag overlays with a
+  native AppKit `NSView` rubber-band tracker (`NSCursor.crosshair`, exact drawn size
+  with live point dimensions, `Esc` cancel) and jitter-free 4-corner resize handles.
+- **Form compatibility fixes:** Tolerated 0.02 pt sub-pixel `.xx5` rounding
+  differences between `pikepdf` and `CoreGraphics` annotation rects in `_views_agree`;
+  added under-line caption detection and shared-underline column splitting in
+  `field_detection.py`; trimmed macOS 27 Vision OCR trailing-underscore bleed on
+  scanned labels.
 - Sign with ink or CAC. `--save-ink` keeps the drawn signature from a PDF signed in
   Preview (0600, Application Support); `--ink` stamps it in the signature box in one
   incremental update, with the usual reader, revision and visual checks and a ledger

@@ -118,4 +118,11 @@ Shared Phase 0 interface contract between:
 ### `ledger_list`, `render_page` & `diagnostics`
 - `ledger_list`: `{"op": "ledger_list", "limit": 100}` -> `{"entries": [LedgerRecord]}`.
 - `render_page`: `{"op": "render_page", "pdf_path": "/abs/a.pdf", "page": 0, "scale": 2.0}` -> `{"png_base64": "..."}` (in-memory `pikepdf.flatten_annotations("screen")` + Quartz render so all `/Annots`, filled appearances, and CAC stamps render identically to review).
+- `diagnostics`: returns bundled Python/module/LibreOffice/OpenSC/Keychain status.
+
+## 3. Local Agent Surface (`cac_sign_mcp.py`: `--mcp` & `--tool`)
+
+- **Security boundary:** Exposes `inspect_form`, `fill_form`, `render_preview`, `verify_signatures`, and `open_in_app` only. Never exposes signing, `prepare`/`commit`, smart-card, or PIN tools, and strips all proxy env vars at startup.
+- **Lightweight budget:** `tools/list` stays `<= 2 KB` (`~1.6 KB`), heavy PDF/Quartz imports defer until first tool call, `inspect_form` strips default `false`/`null` flags, punctuation-duplicate labels, `widgets` boxes (opt-in `include_boxes: true`), and `autocomplete` PII from `identity.json` (with optional `page` and `only_blank` filters), and `render_preview` writes a `0600` PNG file path by default (`inline: true` opt-in for base64).
+- **Zero-standing-tax CLI:** `cac-sign --tool inspect|fill|render|verify|open` runs the exact same compact tool layer for shell/local-model agents without keeping an MCP server mounted.
 - `diagnostics`: `{"op": "diagnostics"}` -> `SystemDiagnostics`.

@@ -63,14 +63,23 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
   The shell entry point routes through `cac_sign_launch.py`, like packaged installs.
 - `field_detection.py` runs three local heuristic layers on unrotated pages without
   adding any external package or model weight dependencies:
-  1. PDFKit selectable text for printed underscores, dashed blanks, empty checkbox
-     glyphs and ASCII `[ ]` checkboxes;
+  1. PDFKit selectable text for printed underscores, dashed blanks, under-line
+     captions (`_below_captions_for_blank`), shared-underline column splitting,
+     empty checkbox glyphs and ASCII `[ ]` checkboxes;
   2. `pikepdf` vector-stream parsing (`m`/`l`/`re`/`S`/`f` with CTM tracking) for
      drawn horizontal fill lines and hollow checkbox squares paired with PDFKit text
      (ignoring already-filled lines, full-width dividers, and X-marked boxes);
   3. On image-only/scanned pages (`< 20` selectable alphanumeric chars), macOS
-     `Vision.framework` (`VNRecognizeTextRequest` loaded via `pyobjc-core`) paired
+     `Vision.framework` (`VNRecognizeTextRequest` loaded via `pyobjc-core`, trimming
+     trailing-underscore bleed after `:` so adjacent fill lines stay aligned) paired
      with Pillow raster blank-line and hollow-checkbox detection.
+  - `classify_signature_fields` enriches unlabeled `/Sig` widgets using spatial text
+    around each box (`label`, `sig_role`: `signer_required` | `signer_choice` |
+    `other_party`, `exclusive_group`, `sig_polarity`: `grant` | `deny` | `none`).
+    `other_party` and mutually exclusive Grant/Deny boundaries are enforced
+    deterministically; optional on-device `FoundationModels` refinement in
+    `AdvisoryFillController.swift` can improve labels but `sanitizeSignatureSlots`
+    never allows it to weaken those deterministic safety boundaries.
   It suggests a signature placement only when exactly one signature line is detected
   and no native signature target is chosen. NSString ranges use UTF-16 units.
   Rotated pages are left for manual handling.
@@ -229,8 +238,10 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     - the readers disagree on pages or fields (types and text/name values);
     - the three readers' views differ: `_q_view`, `_h_view` and `_cg_view`
       compare each page's decoded content digest and every annotation's
-      subtype, rect, /F, /AS and the decoded digest of the normal appearance
-      selected by /AS;
+      subtype, rect (with a `0.02` pt sub-pixel tolerance in `_views_agree` so
+      1-ULP `.xx5` float rounding differences between CoreGraphics and pikepdf
+      do not falsely block real forms), /F, /AS and the decoded digest of the
+      normal appearance selected by /AS;
     - CoreGraphics draws the original's page content differently from qpdf's
       re-save;
     - something is hidden on screen but prints (`_screen_print_problems`): an
@@ -329,6 +340,27 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
   with a border and a pyHanko-logo watermark, and its text box pads 10 pt on every
   side. Zero that padding or the text halves.
 
+- **Zero-network local agent layer (`cac_sign_mcp.py`, `--mcp` & `--tool`).**
+  - Exposes exactly five read/prepare/handoff tools (`inspect_form`, `fill_form`,
+    `render_preview`, `verify_signatures`, `open_in_app`) and intentionally exposes
+    **no** cryptographic signing, smart-card, or PIN tools.
+  - Keeps `tools/list <= 2 KB` (`~1.6 KB`), strips proxy env vars at startup, and
+    lazy-imports `cac_sign_desktop` and `pdf_readers` so idle MCP startup stays fast
+    and low-RAM (`~28 ms`).
+  - `compact_inspect_doc` strips default `false`/`null` flags, punctuation-duplicate
+    labels, widget boxes (opt-in `include_boxes`), and `autocomplete` PII from
+    `identity.json`, and supports `page` / `only_blank` filters. `render_preview`
+    writes a `0600` PNG file path by default (`inline=True` opt-in for base64).
+  - `cac-sign --tool inspect|fill|render|verify|open` shares the exact same compact
+    engine with zero standing MCP schema cost for shell/local-model agents.
+- **Native canvas drawing (`PDFPageCanvasView.swift`, `DisplayBoxGeometry`).**
+  - Tool box drawing (`Sig`, `Text`, `Check`) uses a native AppKit `RubberBandNSView`
+    (`NSCursor.crosshair`, `mouseDown`/`mouseDragged`/`mouseUp`, `Esc` cancel) so
+    SwiftUI `ScrollView` never steals drags, preserving the exact drawn window down
+    to `48×18 pt` (click-without-drag `< 8 pt` places a centered default box).
+  - Placed boxes move and resize via 4 high-priority corner handles in the page's
+    named coordinate space (zero self-offsetting drag jitter).
+
 ## CAC specifics (hard-won on a live card -- keep)
 
 - **Multiple certs:** DoD CACs carry several certs, so a bare PKCS#11 signer errors
@@ -357,10 +389,11 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
 | `install.sh` | Installer, updater and `--uninstall`. |
 | `cac_sign_launch.py` | The `cac-sign` command for PyPI/Homebrew installs: routing and `--setup`. |
 | `RELEASING.md`, `scripts/test-installer.sh`, `scripts/test-uv-install.sh` | The release checklist, and the scratch-HOME checks for the curl installer and a uv/PyPI install. |
-| `cac_sign_desktop.py` | Sealed stdin/stdout JSON-RPC desktop worker (`--serve` persistent session + one-shot mode) used by `CACSign.app`: wraps the 3-reader gate, staging snapshot, incremental fill/sign, visual diff, `0600` `personas.json` <-> `identity.json` sync, user `profiles/`, ledger, and diagnostics with proxy env stripped. |
-| `macos/*.swift` | Native macOS Swift application (`CACSign.app`): `CACSignApp`, `Models`, `DesktopBridge` (POSIX `Darwin.read` pipe client), `TokenMonitor` (`CryptoTokenKit` + DER KeyUsage/expiry inspector), `PatientClipboard` (RAM-only 4-party firewall), `PDFPageCanvasView` (read-only `CGPDFDocument` + interactive overlays; never calls `PDFDocument.write`), `WorkspaceViewModel`, `MainWindowView`, `SettingsView` (`⌘,`), `ProfileBuilderSheet`, `PostSignActionBar`, `AdvisoryFillController`, `ServicesProvider`, `MakeIcon`. |
+| `cac_sign_desktop.py` | Sealed stdin/stdout JSON-RPC desktop worker (`--serve` persistent session + one-shot mode) used by `CACSign.app`: wraps the 3-reader gate, staging snapshot, incremental fill/sign (single and multi-field `fields: [...]`), visual diff (multi-box masking), `0600` `personas.json` <-> `identity.json` sync, user `profiles/`, ledger, and diagnostics with proxy env stripped. |
+| `cac_sign_mcp.py` | Zero-network local stdio MCP server (`--mcp`, `<= 2 KB` schema, lazy imports) and compact agent CLI (`--tool inspect\|fill\|render\|verify\|open`); strips PII/default bloat and intentionally exposes no signing/PIN tools. |
+| `macos/*.swift` | Native macOS Swift application (`CACSign.app`): `CACSignApp`, `Models` (`DisplayBoxGeometry` rubber-band & corner resize math), `DesktopBridge` (POSIX `Darwin.read` pipe client), `TokenMonitor` (`CryptoTokenKit` + DER KeyUsage/expiry inspector), `PatientClipboard` (RAM-only 4-party firewall), `PDFPageCanvasView` (read-only `CGPDFDocument`, native AppKit `RubberBandNSView`, 4-corner resize; never calls `PDFDocument.write`), `WorkspaceViewModel`, `MainWindowView` (single-row toolbar + progressive-disclosure sidebars), `SettingsView` (`⌘,`), `ProfileBuilderSheet`, `PostSignActionBar`, `AdvisoryFillController`, `ServicesProvider`, `MakeIcon`. |
 | `scripts/build_macos_app.py`, `scripts/install_macos_app.sh` | Self-contained `CACSign.app` builder (`Contents/Resources/python` + `Contents/Resources/app` + `Contents/Resources/bin/cac-sign` + `bundle-receipt.json` + inside-out `codesign --verify --strict --deep`) and atomic `/Applications/CACSign.app` installer with reversible backup. |
-| `tests/test_cac_sign.py`, `tests/test_desktop_worker.py`, `tests/native_macos_tests.swift` | End-to-end Python and native Swift test suites on synthetic forms with throwaway certs. |
+| `tests/test_cac_sign.py`, `tests/test_desktop_worker.py`, `tests/test_multi_sig_and_mcp.py`, `tests/test_wet_to_cac.py`, `tests/native_macos_tests.swift` | End-to-end Python and native Swift test suites on synthetic forms with throwaway certs. |
 | `pyproject.toml` / `uv.lock` / `requirements.txt` | Dependencies: reportlab, pikepdf, pyhanko[pkcs11], and on macOS pyobjc-framework-Security (native signing) and pyobjc-framework-Quartz (page rendering). |
 
 ## Open items
