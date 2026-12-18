@@ -347,7 +347,15 @@ def build_app(
         cli_wrapper = bin_dir / "cac-sign"
         cli_wrapper.write_text(
             "#!/bin/sh\n"
-            'DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
+            'SELF="$0"\n'
+            'while [ -L "$SELF" ]; do\n'
+            '  TARGET="$(readlink "$SELF")"\n'
+            '  case "$TARGET" in\n'
+            '    /*) SELF="$TARGET" ;;\n'
+            '    *)  SELF="$(dirname -- "$SELF")/$TARGET" ;;\n'
+            "  esac\n"
+            "done\n"
+            'DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")/.." && pwd -P)"\n'
             f'exec "$DIR/python/bin/python{py_ver}" -I -B "$DIR/app/cac_sign_launch.py" "$@"\n',
             encoding="utf-8",
         )
