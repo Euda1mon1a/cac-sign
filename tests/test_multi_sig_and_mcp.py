@@ -187,7 +187,9 @@ def test_multi_signature_single_pass_cli_and_desktop_worker(multi_sig_pdf, synth
         w.close()
 
 
-def test_mcp_server_tools_and_no_signing_boundary(multi_sig_pdf, tmp_path, monkeypatch):
+def test_mcp_server_tools_and_no_signing_boundary(multi_sig_pdf, tmp_path, monkeypatch, capsys):
+    import cac_sign_launch
+
     server = cac_sign_mcp.MCPServer()
     try:
         init = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -198,8 +200,12 @@ def test_mcp_server_tools_and_no_signing_boundary(multi_sig_pdf, tmp_path, monke
         assert tool_names == {"inspect_form", "render_preview", "fill_form", "verify_signatures", "open_in_app"}
         # Security boundary: no signing/commit/PIN tools exposed to agents
         assert not any(w in n for n in tool_names for w in ("sign", "commit", "pin") if n != "verify_signatures")
+        # Lightweight MCP contract: compact schema <= 2 KB and worker stays lazily unloaded before tool calls
+        schema_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode("utf-8"))
+        assert schema_bytes <= 2000, f"tools/list schema too heavy for local models: {schema_bytes} B"
+        assert server._worker is None
 
-        # inspect_form
+        # inspect_form (compact by default: strips autocomplete PII, default false/null flags, and widget boxes)
         insp = server.handle_message({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "inspect_form", "arguments": {"path": str(multi_sig_pdf)}},
@@ -207,7 +213,20 @@ def test_mcp_server_tools_and_no_signing_boundary(multi_sig_pdf, tmp_path, monke
         assert insp["result"]["isError"] is False
         doc = json.loads(insp["result"]["content"][0]["text"])
         assert doc["blocked"] is None
+        assert doc["pages"] == 1
+        assert "autocomplete" not in doc
         assert len(doc["fields"]) == 5
+        pf = next(f for f in doc["fields"] if f["name"] == "ParticipantName")
+        assert "widgets" not in pf and "readonly" not in pf and "maxlen" not in pf
+
+        # inspect_form with include_boxes=True includes widgets and page_sizes
+        insp_boxes = server.handle_message({
+            "jsonrpc": "2.0", "id": 31, "method": "tools/call",
+            "params": {"name": "inspect_form", "arguments": {"path": str(multi_sig_pdf), "include_boxes": True}},
+        })
+        doc_boxes = json.loads(insp_boxes["result"]["content"][0]["text"])
+        assert "page_sizes" in doc_boxes
+        assert "widgets" in next(f for f in doc_boxes["fields"] if f["name"] == "ParticipantName")
 
         # fill_form -> writes unsigned copy, leaves original untouched, passes 3-reader check
         filled_out = tmp_path / "mcp_filled.pdf"
@@ -230,16 +249,36 @@ def test_mcp_server_tools_and_no_signing_boundary(multi_sig_pdf, tmp_path, monke
         assert filled_out.is_file()
         assert multi_sig_pdf.read_bytes() == orig_bytes
 
-        # render_preview (file output + inline image)
+        # inspect_form with only_blank=True omits already-filled ParticipantName, keeping unsigned sigs
+        insp_blank = server.handle_message({
+            "jsonrpc": "2.0", "id": 41, "method": "tools/call",
+            "params": {"name": "inspect_form", "arguments": {"path": str(filled_out), "only_blank": True}},
+        })
+        blank_doc = json.loads(insp_blank["result"]["content"][0]["text"])
+        assert blank_doc["total_fields"] == 5
+        assert {f["name"] for f in blank_doc["fields"]} == {"Signature1", "Signature2", "Signature3", "Signature4"}
+
+        # render_preview: file-path-first by default (no accidental base64 bomb); inline=True opts into image block
+        prev_auto = server.handle_message({
+            "jsonrpc": "2.0", "id": 50, "method": "tools/call",
+            "params": {"name": "render_preview", "arguments": {"path": str(filled_out), "page": 0}},
+        })
+        assert prev_auto["result"]["isError"] is False
+        assert prev_auto["result"]["content"][0]["type"] == "text"
+        auto_png = Path(json.loads(prev_auto["result"]["content"][0]["text"])["path"])
+        assert auto_png.is_file()
+        auto_png.unlink(missing_ok=True)
+
         png_out = tmp_path / "preview.png"
         prev_file = server.handle_message({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
             "params": {"name": "render_preview", "arguments": {"path": str(filled_out), "page": 0, "output_path": str(png_out)}},
         })
         assert prev_file["result"]["isError"] is False and png_out.is_file()
+
         prev_inline = server.handle_message({
             "jsonrpc": "2.0", "id": 6, "method": "tools/call",
-            "params": {"name": "render_preview", "arguments": {"path": str(filled_out), "page": 0, "scale": 1.0}},
+            "params": {"name": "render_preview", "arguments": {"path": str(filled_out), "page": 0, "scale": 1.0, "inline": True}},
         })
         assert prev_inline["result"]["content"][0]["type"] == "image"
         assert prev_inline["result"]["content"][0]["mimeType"] == "image/png"
@@ -250,7 +289,8 @@ def test_mcp_server_tools_and_no_signing_boundary(multi_sig_pdf, tmp_path, monke
             "params": {"name": "verify_signatures", "arguments": {"path": str(filled_out)}},
         })
         assert ver["result"]["isError"] is False
-        assert json.loads(ver["result"]["content"][0]["text"])["reader_problems"] == []
+        ver_doc = json.loads(ver["result"]["content"][0]["text"])
+        assert ver_doc["ok"] is True and ver_doc["reader_problems"] == []
 
         # open_in_app (mocked subprocess)
         fake_app = tmp_path / "CACSign.app"
@@ -267,6 +307,25 @@ def test_mcp_server_tools_and_no_signing_boundary(multi_sig_pdf, tmp_path, monke
         })
         assert op_res["result"]["isError"] is False
         assert opened[-1] == ["open", "-a", str(fake_app), str(filled_out)]
+
+        # CLI --tool mode (zero standing MCP tax for shell/local coding agents)
+        cli_filled = tmp_path / "cli_tool_filled.pdf"
+        rc_ins = cac_sign_launch.cli(["--tool", "inspect", str(multi_sig_pdf), "--only-blank"])
+        assert rc_ins == 0
+        cli_ins = json.loads(capsys.readouterr().out)
+        assert cli_ins["pages"] == 1 and len(cli_ins["fields"]) == 5
+
+        rc_fill = cac_sign_launch.cli([
+            "--tool", "fill", str(multi_sig_pdf),
+            "--set", "ParticipantName=Morgan Example",
+            "-o", str(cli_filled),
+        ])
+        assert rc_fill == 0 and cli_filled.is_file()
+        assert json.loads(capsys.readouterr().out)["saved"] is True
+
+        rc_ver = cac_sign_launch.cli(["--tool", "verify", str(cli_filled)])
+        assert rc_ver == 0
+        assert json.loads(capsys.readouterr().out)["ok"] is True
 
         # Test Content-Length stdio framing roundtrip
         body = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}).encode("utf-8")
