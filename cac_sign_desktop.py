@@ -645,6 +645,47 @@ def _op_diagnostics() -> dict:
     }
 
 
+def _op_ink_status() -> dict:
+    """Is a saved signature (ink) on file, and what does it look like (PNG, base64) for Settings."""
+    import base64
+    from wet_to_cac import ink_path, ink_size
+    path = ink_path(_app_support_dir())
+    size = ink_size(path)
+    png = None
+    if size:
+        try:
+            png = base64.b64encode(render_page(path, 0, scale=3.0)).decode("ascii")
+        except Exception:
+            png = None
+    return {"saved": bool(size), "width": size[0] if size else None, "height": size[1] if size else None,
+            "png_base64": png, "text": None}
+
+
+def _op_ink_save(req: dict) -> dict:
+    """Lift the drawn signature from a PDF signed in Preview and keep it (0600) for ink signing."""
+    from wet_to_cac import NotConvertible, ink_path, lift_ink
+    raw = req.get("pdf_path")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("ink_save requires pdf_path.")
+    try:
+        lift_ink(os.path.abspath(raw), ink_path(_app_support_dir()))
+    except (NotConvertible, OSError) as e:
+        res = _op_ink_status()
+        res["text"] = f"Could not take a signature from {os.path.basename(raw)}: {e}"
+        return res
+    res = _op_ink_status()
+    res["text"] = f"Saved your signature from {os.path.basename(raw)}."
+    return res
+
+
+def _op_ink_remove() -> dict:
+    from wet_to_cac import ink_path
+    path = ink_path(_app_support_dir())
+    if os.path.lexists(path):
+        os.remove(path)
+    return _op_ink_status()
+
+
 # ---------- stateful staging, signing & RPC server ----------
 
 def _classify_sign_failure(ok: bool, text: str, explicit_cancelled: bool = False) -> tuple[bool, bool]:
@@ -677,6 +718,8 @@ def _classify_sign_failure(ok: bool, text: str, explicit_cancelled: bool = False
 
 
 def _build_sign_extra_args(req: dict, fallback_opensc: bool = False) -> list[str]:
+    if req.get("sign_with") == "ink":  # saved signature instead of a CAC: no card, PIN, reason or signer options
+        return ["--ink"]
     extra: list[str] = []
     reason = req.get("reason")
     if isinstance(reason, str) and reason.strip():
@@ -901,6 +944,12 @@ class DesktopWorker:
             return _op_render_page(req)
         if op == "diagnostics":
             return _op_diagnostics()
+        if op == "ink_status":
+            return _op_ink_status()
+        if op == "ink_save":
+            return _op_ink_save(req)
+        if op == "ink_remove":
+            return _op_ink_remove()
         raise ValueError(f'Unknown op "{op}".')
 
 

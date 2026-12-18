@@ -94,6 +94,49 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
   Tests use synthetic forms and certificates; no real form, identity or signature
   material belongs in the repository or release archive.
 
+### Wet to CAC (`--wet-to-cac`, `wet_to_cac.py`)
+
+- Preview (macOS 26+) saves Markup > Sign as an **image in the page content** plus an
+  empty "signature marker" widget (`/FT /Sig`, no `/V`, `/AP /N` = `q Q` with a zero
+  BBox, `/AAPL:isSignatureMarker`), not in `/AcroForm`, and its saves need qpdf
+  repair, so `reader_problems` refuses them. Older or other writers put the ink in
+  the widget's appearance; both are handled.
+- `prepare` makes a private 0700 folder holding a full-rewrite snapshot (0600) and a
+  one-page ink PDF. The ink image is the single image `Do` whose CTM box lies inside
+  the marker rect; that one instruction is removed from the page. Other annotations
+  are flattened ("print"). The signature field is the marker rect extended down by
+  `INK_TEXT_BAND`; `stamp_style(ink)` draws the ink above the text band.
+- A full rewrite is only safe with no digital signatures; it would flatten fields;
+  and flattening must not change what was seen. So it refuses `/V` signatures,
+  AcroForm fields, `/Rotate`, and any annotation (bar Link/Popup) that is
+  Invisible, Hidden, NoView, non-Print or has `/OC`. Then `_looks_the_same` renders
+  the original through **PDFKit** (Preview's engine, annotations included) and the
+  snapshot through the normal CG render, masked at the signature box; any
+  difference refuses. The snapshot then passes the normal gate, so `--force` is not
+  needed and should not be used.
+- `prepare` reads the user's file **once** into the private folder; its hash
+  (`Plan.source_sha256`, the ledger's input), the snapshot and the PDFKit comparison
+  all come from those bytes, so a file swapped mid-run is neither signed nor logged.
+  A signature is detected by pyHanko's enumeration and by `/V` inherited through
+  `/Parent` (a kid widget has none of its own), and by `/SigFlags` SignaturesExist.
+- `Plan.source` is the user's file (names only); `Plan.path` is the snapshot that is
+  signed. `main` cleans every snapshot folder in `finally`.
+
+### Ink signing (`--ink`, `--save-ink`)
+
+- `lift_ink` saves only the drawing (one-page PDF, 0600, `wet_to_cac.INK_FILE` in
+  `APP_SUPPORT`), written through a `.partial` and `os.replace`.
+- `--ink` reuses the whole plan: the reader gate, fills, `audit_last_revision`
+  (page index from `_add_ink_stamp`) and the review page's visual diff. The ink goes
+  in as a `/Stamp` with `/F 4` and an appearance that imports the ink page, in one
+  incremental update, so earlier signatures stay intact; no signature field is
+  created or filled. `/Contents` says it is not a digital signature. The ledger's
+  signer is "saved ink (no CAC)". `--ink` refuses CAC options.
+- Worker: `ink_status` / `ink_save` / `ink_remove`; commit with `sign_with: "ink"`
+  (prepare's `mode` already means field/place). App: the sheet's two buttons gate on
+  `TokenMonitor` readiness and `InkStatus.saved`; `BlockedHelp` puts the reason on a
+  clear overlay because macOS shows no tooltip on a disabled control.
+
 ### PDF signing invariants
 
 - **Incremental only.** Fills and the signature go in one appended revision through

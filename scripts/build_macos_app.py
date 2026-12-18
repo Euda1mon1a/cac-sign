@@ -33,6 +33,7 @@ APP_MODULES = (
     "pdf_readers.py",
     "document_inputs.py",
     "field_detection.py",
+    "wet_to_cac.py",
     "identity.example.json",
 )
 SKIP_PACKAGES = ("pytest", "_pytest", "pluggy", "iniconfig", "pip", "setuptools", "wheel", "pyobjctest")

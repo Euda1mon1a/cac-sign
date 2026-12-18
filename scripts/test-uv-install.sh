@@ -23,7 +23,7 @@ echo "== review Quick Action runs:"
 run plutil -extract actions.0.action.ActionParameters.COMMAND_STRING raw -o - \
   "$H/Library/Services/CAC Sign….workflow/Contents/document.wflow" | sed "s#$R#R#g"
 run "$H/.local/share/uv/tools/cac-sign/bin/python" -c \
-  'import cac_sign_app as a; a._modules(); import cac_sign_editor, cac_sign_finder, pdf_readers, document_inputs, field_detection, Quartz, Security; print("all modules import")'
+  'import cac_sign_app as a; a._modules(); import cac_sign_editor, cac_sign_finder, pdf_readers, document_inputs, field_detection, wet_to_cac, Quartz, Security; print("all modules import")'
 run "$H/.local/share/uv/tools/cac-sign/bin/python" - <<'PY'
 import os, pathlib, plistlib, tempfile
 import cac_sign_app as app
