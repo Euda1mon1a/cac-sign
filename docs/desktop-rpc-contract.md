@@ -49,14 +49,14 @@ Shared Phase 0 interface contract between:
       "signed_before": [{"when": "25 Nov 2026 09:00", "name": "a_signed.pdf"}]
     }
     ```
-  - **Important normalization for `FormFieldModel`:** For `kind == "radio"`, emit `"options": ["Opt1", "Opt2"]`; for `kind == "choice"`, emit `"choice_options": [{"value": "...", "label": "..."}]` so Swift `Codable` decodes both cleanly without polymorphic array ambiguity.
+  - **Important normalization for `FormFieldModel`:** For `kind == "radio"`, emit `"options": ["Opt1", "Opt2"]`; for `kind == "choice"`, emit `"choice_options": [{"value": "...", "label": "..."}]` so Swift `Codable` decodes both cleanly without polymorphic array ambiguity. For `kind == "signature"`, spatial context extraction enriches unlabeled widgets with `label`, `sig_role` (`"signer_required"` | `"signer_choice"` | `"other_party"`), optional `exclusive_group`, `sig_polarity` (`"grant"` | `"deny"` | `"none"`), and `sig_context`.
 
 ### `fill_copy`
 - Request: `{"op": "fill_copy", "pdf_path": "/abs/a.pdf", "values": {"Name": "Val"}, "additions": [{"name": "AddedText1", "kind": "text", "label": "Name", "page": 0, "box": [0.1, 0.2, 0.4, 0.24]}]}`
 - Response `data`: `{"saved": true, "output": "/abs/a_filled.pdf", "name": "a_filled.pdf", "text": "..."}` (or `{"saved": false, "text": "reason"}`).
 
 ### `prepare`
-- Request: `{"op": "prepare", "pdf_path": "/abs/a.pdf", "values": {...}, "additions": [...], "mode": "field" | "place", "field": "Signature", "page": 0, "box": [0.1, 0.8, 0.4, 0.86], "opensc": false}`
+- Request: `{"op": "prepare", "pdf_path": "/abs/a.pdf", "values": {...}, "additions": [...], "mode": "field" | "place", "field": "Signature", "fields": ["Signature1", "Signature2"], "page": 0, "box": [0.1, 0.8, 0.4, 0.86], "opensc": false}` (optional `fields` signs multiple native `/Sig` widgets sequentially into one verified PDF).
 - Response `data`:
   ```json
   {
@@ -65,6 +65,7 @@ Shared Phase 0 interface contract between:
     "stage_path": "/private/.../stage-xxx.pdf",
     "pages": 1,
     "where": {"page": 0, "box": [0.1, 0.8, 0.4, 0.86]},
+    "where_boxes": [{"page": 0, "box": [0.1, 0.8, 0.4, 0.86]}],
     "changes": [{"name": "Date", "from": "(blank)", "to": "25 NOV 2026", "flags": []}],
     "warnings": [],
     "signed_before": [],
@@ -117,4 +118,11 @@ Shared Phase 0 interface contract between:
 ### `ledger_list`, `render_page` & `diagnostics`
 - `ledger_list`: `{"op": "ledger_list", "limit": 100}` -> `{"entries": [LedgerRecord]}`.
 - `render_page`: `{"op": "render_page", "pdf_path": "/abs/a.pdf", "page": 0, "scale": 2.0}` -> `{"png_base64": "..."}` (in-memory `pikepdf.flatten_annotations("screen")` + Quartz render so all `/Annots`, filled appearances, and CAC stamps render identically to review).
+- `diagnostics`: returns bundled Python/module/LibreOffice/OpenSC/Keychain status.
+
+## 3. Local Agent Surface (`cac_sign_mcp.py`: `--mcp` & `--tool`)
+
+- **Security boundary:** Exposes `inspect_form`, `fill_form`, `render_preview`, `verify_signatures`, and `open_in_app` only. Never exposes signing, `prepare`/`commit`, smart-card, or PIN tools, and strips all proxy env vars at startup.
+- **Lightweight budget:** `tools/list` stays `<= 2 KB` (`~1.6 KB`), heavy PDF/Quartz imports defer until first tool call, `inspect_form` strips default `false`/`null` flags, punctuation-duplicate labels, `widgets` boxes (opt-in `include_boxes: true`), and `autocomplete` PII from `identity.json` (with optional `page` and `only_blank` filters), and `render_preview` writes a `0600` PNG file path by default (`inline: true` opt-in for base64).
+- **Zero-standing-tax CLI:** `cac-sign --tool inspect|fill|render|verify|open` runs the exact same compact tool layer for shell/local-model agents without keeping an MCP server mounted.
 - `diagnostics`: `{"op": "diagnostics"}` -> `SystemDiagnostics`.

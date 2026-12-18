@@ -128,6 +128,10 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
     public var proposed: FormValue?
     public var added: Bool?
     public var detected: Bool?
+    public var sig_role: String?
+    public var exclusive_group: String?
+    public var sig_polarity: String?
+    public var sig_context: String?
 
     public init(
         name: String,
@@ -147,7 +151,11 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
         signature: SignatureSummary? = nil,
         proposed: FormValue? = nil,
         added: Bool? = nil,
-        detected: Bool? = nil
+        detected: Bool? = nil,
+        sig_role: String? = nil,
+        exclusive_group: String? = nil,
+        sig_polarity: String? = nil,
+        sig_context: String? = nil
     ) {
         self.name = name
         self.label = label
@@ -167,6 +175,10 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
         self.proposed = proposed
         self.added = added
         self.detected = detected
+        self.sig_role = sig_role
+        self.exclusive_group = exclusive_group
+        self.sig_polarity = sig_polarity
+        self.sig_context = sig_context
     }
 
     public var displayLabel: String {
@@ -280,11 +292,34 @@ public struct PrepareResult: Codable, Equatable, Sendable {
     public let stage_path: String?
     public let pages: Int?
     public let `where`: SuggestedSignatureBox?
+    public let where_boxes: [SuggestedSignatureBox]?
     public let changes: [PreparedChange]?
     public let warnings: [String]?
     public let signed_before: [PriorSignNote]?
     public let needs_ack: Bool?
     public let text: String?
+}
+
+public struct SignatureSlotSuggestion: Equatable, Hashable, Sendable {
+    public let fieldName: String
+    public let label: String
+    public let role: String
+    public let exclusiveGroup: String?
+    public let polarity: String
+
+    public init(
+        fieldName: String,
+        label: String,
+        role: String,
+        exclusiveGroup: String? = nil,
+        polarity: String = "none"
+    ) {
+        self.fieldName = fieldName
+        self.label = label
+        self.role = role
+        self.exclusiveGroup = exclusiveGroup
+        self.polarity = polarity
+    }
 }
 
 public struct CommitResult: Codable, Equatable, Sendable {
@@ -602,5 +637,124 @@ public enum DisplayBoxGeometry {
             (r * 100000).rounded() / 100000,
             (b * 100000).rounded() / 100000
         ]
+    }
+
+    public enum ResizeCorner: String, CaseIterable, Sendable {
+        case topLeft
+        case topRight
+        case bottomLeft
+        case bottomRight
+    }
+
+    /// Resolve a rubber-band drag into a page-space CGRect.
+    /// - During drag (`isFinal == false`): returns the exact raw dragged rectangle with zero forced expansion.
+    /// - On release (`isFinal == true`): respects the user's drawn dimensions down to a compact sanity floor,
+    ///   and falls back to a default-sized box centered on the click only for a tiny click without dragging (< 8 pt).
+    public static func rubberBandRect(
+        from p1: CGPoint,
+        to p2: CGPoint,
+        in pageSize: CGSize,
+        tool: CanvasTool,
+        zoomScale: CGFloat,
+        isFinal: Bool
+    ) -> CGRect {
+        let z = max(0.25, zoomScale)
+        let c1 = CGPoint(
+            x: max(0, min(pageSize.width, p1.x)),
+            y: max(0, min(pageSize.height, p1.y))
+        )
+        let c2 = CGPoint(
+            x: max(0, min(pageSize.width, p2.x)),
+            y: max(0, min(pageSize.height, p2.y))
+        )
+        let rawMinX = min(c1.x, c2.x)
+        let rawMinY = min(c1.y, c2.y)
+        let rawW = abs(c2.x - c1.x)
+        let rawH = abs(c2.y - c1.y)
+
+        if !isFinal {
+            return CGRect(x: rawMinX, y: rawMinY, width: rawW, height: rawH)
+        }
+
+        let clickThreshold: CGFloat = 8
+        if rawW < clickThreshold && rawH < clickThreshold {
+            let defaultW: CGFloat
+            let defaultH: CGFloat
+            switch tool {
+            case .addCheck:
+                defaultW = 18 * z
+                defaultH = 18 * z
+            case .drawSignature:
+                defaultW = 160 * z
+                defaultH = 44 * z
+            default:
+                defaultW = 120 * z
+                defaultH = 22 * z
+            }
+            let w = min(pageSize.width, defaultW)
+            let h = min(pageSize.height, defaultH)
+            let x = max(0, min(pageSize.width - w, c1.x - w * 0.5))
+            let y = max(0, min(pageSize.height - h, c1.y - h * 0.5))
+            return CGRect(x: x, y: y, width: w, height: h)
+        }
+
+        let minW: CGFloat
+        let minH: CGFloat
+        switch tool {
+        case .addCheck:
+            minW = 12 * z
+            minH = 12 * z
+        case .drawSignature:
+            minW = 48 * z
+            minH = 18 * z
+        default:
+            minW = 24 * z
+            minH = 14 * z
+        }
+
+        let w = min(pageSize.width, max(rawW, minW))
+        let h = min(pageSize.height, max(rawH, minH))
+        let startX = (c2.x < c1.x && rawW < minW) ? (c1.x - w) : rawMinX
+        let startY = (c2.y < c1.y && rawH < minH) ? (c1.y - h) : rawMinY
+        let clampedX = max(0, min(pageSize.width - w, startX))
+        let clampedY = max(0, min(pageSize.height - h, startY))
+        return CGRect(x: clampedX, y: clampedY, width: w, height: h)
+    }
+
+    public static func movedRect(from base: CGRect, delta: CGSize, in pageSize: CGSize) -> CGRect {
+        let w = min(pageSize.width, base.width)
+        let h = min(pageSize.height, base.height)
+        let x = max(0, min(pageSize.width - w, base.minX + delta.width))
+        let y = max(0, min(pageSize.height - h, base.minY + delta.height))
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    public static func resizedRect(
+        from base: CGRect,
+        corner: ResizeCorner,
+        delta: CGSize,
+        minSize: CGSize,
+        in pageSize: CGSize
+    ) -> CGRect {
+        var minX = base.minX
+        var maxX = base.maxX
+        var minY = base.minY
+        var maxY = base.maxY
+
+        switch corner {
+        case .topLeft:
+            minX = max(0, min(maxX - minSize.width, base.minX + delta.width))
+            minY = max(0, min(maxY - minSize.height, base.minY + delta.height))
+        case .topRight:
+            maxX = min(pageSize.width, max(minX + minSize.width, base.maxX + delta.width))
+            minY = max(0, min(maxY - minSize.height, base.minY + delta.height))
+        case .bottomLeft:
+            minX = max(0, min(maxX - minSize.width, base.minX + delta.width))
+            maxY = min(pageSize.height, max(minY + minSize.height, base.maxY + delta.height))
+        case .bottomRight:
+            maxX = min(pageSize.width, max(minX + minSize.width, base.maxX + delta.width))
+            maxY = min(pageSize.height, max(minY + minSize.height, base.maxY + delta.height))
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 }

@@ -101,9 +101,37 @@ def _text_line_spans(page, text, geo, to_display):
     ]
 
 
+def _below_captions_for_blank(blank_box, spans):
+    """Find caption spans sitting directly beneath an unlabeled horizontal underscore blank."""
+    bx0, by0, bx1, by1 = blank_box
+    if bx1 - bx0 > 0.80:
+        return []
+    hits = []
+    for tb, txt in spans:
+        vgap = tb[1] - by1
+        if not (-0.006 <= vgap <= 0.028) or tb[1] <= by0 + 0.004:
+            continue
+        if tb[0] < bx0 - 0.03 or tb[2] > bx1 + 0.08:
+            continue
+        raw = txt.strip()
+        if raw.isupper() and len(raw) <= 20:
+            continue
+        lbl = _label(raw)
+        if not lbl or len(lbl) > 60 or not any(c.isalpha() for c in lbl) or ". " in lbl:
+            continue
+        hits.append((tb[1], tb[0], tb, lbl))
+    if not hits:
+        return []
+    min_y = min(h[0] for h in hits)
+    row = [h for h in hits if abs(h[0] - min_y) <= 0.012]
+    row.sort(key=lambda h: h[1])
+    return [(h[2], h[3]) for h in row]
+
+
 def _detect_selectable_text(page, text, pi, geo, to_display, existing_widgets):
     out = []
     offset, previous = 0, ""
+    spans = None
     for line in text.splitlines(keepends=True):
         matches = [(m, False) for m in BLANK.finditer(line)]
         matches.extend((m, True) for m in ASCII_CHECKBOX.finditer(line))
@@ -113,6 +141,16 @@ def _detect_selectable_text(page, text, pi, geo, to_display, existing_widgets):
             checkbox = is_ascii_cb or token in ("\u2610", "\u25a1")
             prefix = BLANK.split(line[:match.start()])[-1]
             label = _label(prefix)
+            start, end = offset + match.start(), offset + match.end()
+            selection = page.selectionForRange_(_range(text, start, end))
+            if selection is None:
+                continue
+            bounds = selection.boundsForPage_(page)
+            x, y, width, height = (float(bounds.origin.x), float(bounds.origin.y),
+                                   float(bounds.size.width), float(bounds.size.height))
+            if width <= 0 or height <= 0:
+                continue
+
             if checkbox:
                 following = text[offset + match.end():].splitlines()
                 first_chunk = following[0] if following else ""
@@ -123,31 +161,58 @@ def _detect_selectable_text(page, text, pi, geo, to_display, existing_widgets):
                     label = _label(re.split(r"(?<=[.!?])\s+", " ".join(following[:2]), maxsplit=1)[0])
                 if not label or not any(c.isalpha() for c in label):
                     continue
-                kind = "checkbox"
-            else:
-                if not label and previous.rstrip().endswith(":"):
-                    label = _label(previous)
-                if not label or len(label) > 90 or not any(c.isalpha() for c in label):
-                    continue
-                kind = "signature" if SIGNATURE.search(label) else "text"
-            start, end = offset + match.start(), offset + match.end()
-            selection = page.selectionForRange_(_range(text, start, end))
-            if selection is None:
-                continue
-            bounds = selection.boundsForPage_(page)
-            x, y, width, height = (float(bounds.origin.x), float(bounds.origin.y),
-                                   float(bounds.size.width), float(bounds.size.height))
-            if width <= 0 or height <= 0:
-                continue
-            if checkbox:
                 side = min(width, height)
                 rect = [x, y + (height - side) / 2, x + side, y + (height + side) / 2]
-            else:
-                rect = [x + 1, y + 1, x + width - 1, y + height + (8 if kind == "signature" else 5)]
-            box = _clamp_box(to_display(geo, rect))
-            if not box or _already_covered(box, pi, existing_widgets, out):
+                box = _clamp_box(to_display(geo, rect))
+                if not box or _already_covered(box, pi, existing_widgets, out):
+                    continue
+                out.append({"kind": "checkbox", "label": label or "Checkbox", "page": pi, "box": box})
                 continue
-            out.append({"kind": kind, "label": label or "Checkbox", "page": pi, "box": box})
+
+            # Optional parenthetical hint immediately after a tiny inline prefix (e.g. "I, ____(printed name)")
+            if label and len(label) <= 3:
+                hint = re.match(r"\s*\(([^()]{2,40})\)", line[match.end():])
+                if hint and any(c.isalpha() for c in hint.group(1)):
+                    label = _label(hint.group(1))
+            if not label and previous.rstrip().endswith(":"):
+                label = _label(previous)
+
+            if label and len(label) <= 90 and any(c.isalpha() for c in label):
+                kind = "signature" if SIGNATURE.search(label) else "text"
+                rect = [x + 1, y + 1, x + width - 1, y + height + (8 if kind == "signature" else 5)]
+                box = _clamp_box(to_display(geo, rect))
+                if not box or _already_covered(box, pi, existing_widgets, out):
+                    continue
+                out.append({"kind": kind, "label": label, "page": pi, "box": box})
+                continue
+
+            # Standalone underscore blank with caption(s) directly below (e.g. "Child's Name",
+            # or a wide line over "Sponsor's Signature    Date").
+            if label:
+                continue
+            text_box = _clamp_box(to_display(geo, [x + 1, y + 1, x + width - 1, y + height + 5]))
+            sig_box = _clamp_box(to_display(geo, [x + 1, y + 1, x + width - 1, y + height + 8]))
+            if not text_box or not sig_box:
+                continue
+            if spans is None:
+                spans = _text_line_spans(page, text, geo, to_display)
+            captions = _below_captions_for_blank(text_box, spans)
+            if not captions:
+                continue
+            for ci, (cap_tb, cap_label) in enumerate(captions):
+                kind = "signature" if SIGNATURE.search(cap_label) else "text"
+                base = sig_box if kind == "signature" else text_box
+                if len(captions) == 1:
+                    seg_box = base
+                else:
+                    seg_l = base[0] if ci == 0 else max(base[0], cap_tb[0] - 0.005)
+                    seg_r = base[2] if ci == len(captions) - 1 else min(base[2], captions[ci + 1][0][0] - 0.015)
+                    if seg_r - seg_l < 0.04:
+                        continue
+                    seg_box = _clamp_box([seg_l, base[1], seg_r, base[3]])
+                if not seg_box or _already_covered(seg_box, pi, existing_widgets, out):
+                    continue
+                out.append({"kind": kind, "label": cap_label, "page": pi, "box": seg_box})
         if line.strip() and line.strip() != "\ufffc":
             previous = line.strip()
         offset += len(line)
@@ -492,6 +557,12 @@ def _vision_text_spans(cg_img):
         r = l + float(bb.size.width)
         t = 1.0 - (float(bb.origin.y) + float(bb.size.height))
         b = 1.0 - float(bb.origin.y)
+        # macOS Vision OCR occasionally absorbs the start of an adjacent fill rule as a trailing "_" or "-".
+        bleed = re.match(r"^(.*?:)\s*[_—–-]{1,4}$", text)
+        if bleed and len(bleed.group(1)) >= 2:
+            trimmed = bleed.group(1).strip()
+            r = l + (r - l) * (len(trimmed) / max(1, len(text)))
+            text = trimmed
         box = _clamp_box([l, t, r, b])
         if box:
             spans.append((box, text))
@@ -935,3 +1006,188 @@ def suggest_fields(path, model, geometry, to_display):
                        "multiline": bool(item.get("multiline")),
                        "editable": True, "added": True, "detected": True})
     return fields, signatures
+
+
+# ---------- Spatial signature-slot context & deterministic classification ----------
+
+_SIG_STAMP_RE = re.compile(r"\b(?:SIGN\s+HERE|INITIAL\s+HERE)\b", re.I)
+_OTHER_PARTY_RE = re.compile(
+    r"\b(?:cyp\s+representative|representative'?s?\s+signature|operations\s+clerk|clerk'?s?\s+signature|"
+    r"witness(?:'s)?\s+signature|notary|approving\s+(?:official|authority)|reviewing\s+official|"
+    r"inspector|coordinator'?s?\s+signature|director'?s?\s+signature|for\s+official\s+use|"
+    r"staff\s+signature|official\s+signature)\b",
+    re.I,
+)
+_DENY_CHOICE_RE = re.compile(
+    r"\b(?:denied|deny|decline[ds]?|disapprove[ds]?|refuse[ds]?|do\s+not\s+(?:grant|consent|authorize|agree)|non-?concur)\b",
+    re.I,
+)
+_GRANT_CHOICE_RE = re.compile(
+    r"\b(?:permission|grant|consent|approve[ds]?|authorize[ds]?|agree|concur)\b",
+    re.I,
+)
+_CLAUSE_HEADING_RE = re.compile(r"^([A-Z][A-Za-z0-9/&\-\s]{2,96}):(?:\s|$)")
+
+
+def _clean_sig_text(text: str) -> str:
+    cleaned = _SIG_STAMP_RE.sub("", text or "")
+    return " ".join(cleaned.replace("\ufffc", "").split()).strip(" :\t_")
+
+
+def _extract_clause_heading(spans, sig_box) -> str:
+    """Find the closest section/clause heading (e.g. 'Media Release:') above a signature box."""
+    best = None
+    for tb, txt in spans:
+        dy = sig_box[1] - tb[1]
+        if not (0.008 <= dy <= 0.16):
+            continue
+        m = _CLAUSE_HEADING_RE.match(txt.strip())
+        if not m:
+            continue
+        head = _clean_sig_text(m.group(1))
+        if not head or len(head) < 4:
+            continue
+        if re.match(r"^(?:exceptions|permission|denied\s+permission|initials|sponsor'?s?\s+signature|acknowledgement\s+signature)", head, re.I):
+            continue
+        if best is None or dy < best[0]:
+            best = (dy, head)
+    return best[1] if best else ""
+
+
+def _slugify(text: str, fallback: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
+    return slug[:40] or fallback
+
+
+def classify_signature_fields(path, fields, geometry, to_display):
+    """Enrich native /Sig fields in-place with spatial context, readable labels, roles, and exclusive groups.
+
+    Never alters the source PDF or auto-selects consent choices.
+    """
+    sig_fields = [f for f in fields if f.get("kind") == "signature" and f.get("widgets")]
+    if not sig_fields:
+        return
+    try:
+        import Quartz
+        from Foundation import NSURL
+        doc = Quartz.PDFDocument.alloc().initWithURL_(NSURL.fileURLWithPath_(path))
+    except Exception:
+        return
+    if doc is None or doc.pageCount() != len(geometry):
+        return
+
+    page_spans: dict[int, list] = {}
+    for pi in sorted({f["widgets"][0]["page"] for f in sig_fields}):
+        if not (0 <= pi < len(geometry)) or geometry[pi].get("rot"):
+            continue
+        page = doc.pageAtIndex_(pi)
+        text = str(page.string() or "") if page is not None else ""
+        if len(re.findall(r"[A-Za-z0-9]", text)) >= 20:
+            page_spans[pi] = _text_line_spans(page, text, geometry[pi], to_display)
+        else:
+            cg_img, _ = _render_page_cg_and_gray(path, pi, scale=1.5)
+            page_spans[pi] = _vision_text_spans(cg_img) if cg_img is not None else []
+
+    ordered = sorted(sig_fields, key=lambda f: (f["widgets"][0]["page"], f["widgets"][0]["box"][1], f["widgets"][0]["box"][0]))
+    extracted = []
+    for f in ordered:
+        w = f["widgets"][0]
+        pi, b = w["page"], w["box"]
+        spans = page_spans.get(pi, [])
+        mid_y = (b[1] + b[3]) / 2.0
+
+        left_hits = [
+            (b[0] - tb[2], _clean_sig_text(t))
+            for tb, t in spans
+            if abs(((tb[1] + tb[3]) / 2.0) - mid_y) <= 0.018 and tb[2] <= b[0] + 0.035
+            and _clean_sig_text(t) and _clean_sig_text(t).lower() != "date"
+        ]
+        left_hits.sort(key=lambda x: x[0])
+        left_txt = left_hits[0][1] if left_hits else ""
+        left_txt = re.sub(r"\s+Date$", "", left_txt).strip()
+
+        above_hits = [
+            (b[1] - tb[3], _clean_sig_text(t))
+            for tb, t in spans
+            if -0.008 <= b[1] - tb[3] <= 0.095
+            and tb[0] < b[2] - 0.05
+            and min(b[2], tb[2]) - max(b[0] - 0.35, tb[0]) > 0
+            and _clean_sig_text(t)
+            and _clean_sig_text(t).lower() != "date"
+        ]
+        above_hits.sort(key=lambda x: x[0])
+        above_lines = [t for _, t in above_hits[:3]]
+
+        below_hits = [
+            (tb[1] - b[3], _clean_sig_text(t))
+            for tb, t in spans
+            if -0.006 <= tb[1] - b[3] <= 0.025
+            and tb[0] >= b[0] - 0.05 and tb[2] <= b[2] + 0.12
+            and _clean_sig_text(t) and _clean_sig_text(t).lower() != "date"
+        ]
+        below_hits.sort(key=lambda x: x[0])
+        below_txt = below_hits[0][1] if below_hits else ""
+
+        heading = _extract_clause_heading(spans, b)
+        immediate = " ".join(p for p in (left_txt, below_txt) if p)
+        sig_above = next((t for t in above_lines[:2] if SIGNATURE.search(t) and not t.startswith("(")), "")
+        nearest_above = above_lines[0] if above_lines else ""
+        # On boxed forms (like Registration Form), prefer the signature heading line above the box over wrapped body lines.
+        primary = immediate or sig_above or (above_lines[1] if len(above_lines) > 1 and above_lines[0].startswith("(") else nearest_above)
+        primary = re.sub(r"\s*\(Signature indicates.*$", "", primary).strip()
+        if primary and heading and heading.lower() not in primary.lower():
+            derived_label = f"{heading} — {primary}"
+        else:
+            derived_label = primary or heading
+
+        # Build concise context string for optional on-device LLM refinement
+        ctx_parts = []
+        if heading:
+            ctx_parts.append(f"section: {heading}")
+        if left_txt:
+            ctx_parts.append(f"left: {left_txt}")
+        if below_txt:
+            ctx_parts.append(f"below: {below_txt}")
+        if above_lines:
+            ctx_parts.append(f"above: {' | '.join(above_lines[:2])}")
+        context = "; ".join(ctx_parts)[:360]
+
+        cue_text = " ".join(p for p in (left_txt, below_txt, " ".join(above_lines[:2])) if p)
+        is_other = bool(_OTHER_PARTY_RE.search(cue_text))
+        role = "other_party" if is_other else "signer_required"
+
+        if derived_label and not f.get("label"):
+            f["label"] = derived_label[:110]
+        if context:
+            f["sig_context"] = context
+        f["sig_role"] = role
+        f["sig_polarity"] = "none"
+        f.pop("exclusive_group", None)
+        extracted.append((f, pi, b, left_txt or below_txt or primary, heading))
+
+    # Deterministic pairing for adjacent mutually exclusive Grant vs Denied signature lines
+    group_idx = 0
+    i = 0
+    while i < len(extracted) - 1:
+        f1, p1, b1, t1, h1 = extracted[i]
+        f2, p2, b2, t2, h2 = extracted[i + 1]
+        if (p1 == p2 and f1.get("sig_role") != "other_party" and f2.get("sig_role") != "other_party"
+                and 0.0 < b2[1] - b1[1] <= 0.055):
+            g1, d1 = bool(_GRANT_CHOICE_RE.search(t1)), bool(_DENY_CHOICE_RE.search(t1))
+            g2, d2 = bool(_GRANT_CHOICE_RE.search(t2)), bool(_DENY_CHOICE_RE.search(t2))
+            if (g1 and not d1 and d2) or (d1 and g2 and not d2):
+                group_idx += 1
+                grp_heading = h1 or h2 or f"choice_{group_idx}"
+                grp_id = _slugify(grp_heading, f"choice_{group_idx}")
+                f1["sig_role"] = "signer_choice"
+                f2["sig_role"] = "signer_choice"
+                f1["exclusive_group"] = grp_id
+                f2["exclusive_group"] = grp_id
+                f1["sig_polarity"] = "deny" if d1 else "grant"
+                f2["sig_polarity"] = "deny" if d2 else "grant"
+                # Ensure both members carry the shared clause heading in their label
+                if h1 and not h2 and f2.get("label") and h1.lower() not in f2["label"].lower():
+                    f2["label"] = f"{h1} — {f2['label']}"[:110]
+                i += 2
+                continue
+        i += 1

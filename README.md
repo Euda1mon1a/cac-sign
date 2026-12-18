@@ -46,11 +46,12 @@ From a checkout with `.venv` synced, build and install the self-contained native
 ```
 
 `CACSign.app` replaces the local browser tab with a native macOS workspace:
-- **Live CAC & certificate toolbar pill (`CryptoTokenKit`):** Detects card insertion/removal in real time, selects your Non-Repudiation signing certificate, warns before expiry, and checks DoD Root CA trust in Keychain.
-- **Multi-persona Settings (`⌘,`):** Manage multiple signer personas (for example clinic vs. external fax) synced atomically (`0600`) to `~/Library/Application Support/cac-sign/identity.json`, browse and verify entries in your signing ledger (`ledger.jsonl`), manage reusable form profiles, and run LibreOffice / OpenSC / Keychain diagnostics.
-- **Multi-file queue & read-only `CoreGraphics` canvas:** Drop multiple PDFs or `.docx` files, paste patient demographics (`⌘V`, kept strictly in volatile RAM with 4-party isolation), use **Fill matched (`⌘K`)**, place or resize text/checkbox/signature boxes on flat or scanned forms, save a reusable template via **Remember Form…**, or **Batch Sign Ready** (automatically halting on PIN cancel or card error to prevent 3-strike CAC lockout).
-- **Post-sign handoff:** Drag the verified `*_signed.pdf` pill directly into an EHR or web upload box, preview with Quick Look, reveal in Finder, or open an unsent email draft (`NSSharingService`, never auto-sends).
-- **Finder Services & CLI:** Registers native `CAC Sign…` (review) and `CAC Sign` (quick confirm) Finder Services, while preserving the full `cac-sign` Terminal CLI.
+- **Single-row toolbar & progressive disclosure:** One compact top bar with a live `CryptoTokenKit` CAC status pill (`CAC Ready` / `No CAC` + expiry and DoD Root CA trust check), drawing tools (`Select`, `Text`, `Check`, `Sig`), zoom, a `Fill ▾` menu (`Fill Matched ⌘K`, ephemeral RAM patient paste `⇧⌘V`, on-device `Suggest from Note…`, `Remember Form Profile…`, persona switcher, `Save Filled Copy ⌘S`), and one primary **Review & Sign…** button. The Queue sidebar (`⌘\`) opens automatically at 2+ files, and the Inspector (`⌘I`) opens automatically for multi-signature forms or warnings.
+- **Smart multi-signature checklist & single-pass signing:** Automatically reads text around unlabeled `/Sig` fields to label each slot, flag other-party/staff lines as unchecked by default, pair adjacent Grant/Deny consent lines as mutually exclusive radio choices, and sign all selected slots sequentially in one verified pass (`--fields` in CLI, multi-box preview in app).
+- **Native rubber-band box drawing & 4-corner resize:** Drag with the `Sig`, `Text`, or `Check` tool (crosshair cursor, live point dimensions, `Esc` to cancel) to draw an exact box down to `48×18 pt` (or single-click for a default box), then drag to move or use any of the 4 corner handles to resize smoothly.
+- **Multi-persona Settings (`⌘,`):** Manage multiple signer personas synced atomically (`0600`) to `~/Library/Application Support/cac-sign/identity.json`, browse and verify entries in your signing ledger (`ledger.jsonl`), manage reusable form profiles, save/remove an ink signature, and run LibreOffice / OpenSC / Keychain diagnostics.
+- **Post-sign handoff:** Drag the verified `*_signed.pdf` pill directly into an upload box, preview with Quick Look, reveal in Finder, **Sign Another Field…** on the signed output, or open an unsent email draft (`NSSharingService`, never auto-sends).
+- **Finder Services, CLI & Local Agent Tools:** Registers native `CAC Sign…` and `CAC Sign` Finder Services, ships the full `cac-sign` CLI, and exposes zero-network, no-signing agent tools (`cac-sign --tool` for compact shell/local-model workflows and `cac-sign --mcp` for stdio MCP clients).
 
 ## Install (CLI & Web Fallback)
 
@@ -152,6 +153,7 @@ DONE  Doe_BLS Renewal_signed.pdf  -- signed by SMITH.JOHN.A.0987654321, all 2 si
 | `cac-sign --review form.pdf` | Opens a PDF with existing or detected fields; enter details, review and sign. |
 | `cac-sign form.pdf --set "Date=14 OCT 2026" --set "Approve=yes"` | Fills fields, then signs the only empty signature field. |
 | `cac-sign form.pdf --field "Supervisor Signature"` | Picks a signature field when there are several. |
+| `cac-sign form.pdf --fields "Signature1,Signature2"` | Signs multiple signature fields sequentially into one verified incremental PDF. |
 | `cac-sign memo.pdf --place 1:400,60,580,95` | No signature field: adds one (page:x1,y1,x2,y2 in points from the bottom-left), then signs. |
 | `cac-sign --save-ink signed-in-preview.pdf` | Saves the signature you drew in Preview (only the drawing) for `--ink`. |
 | `cac-sign form.pdf --ink` | Signs with that saved signature instead of a CAC: a picture, not a digital signature. No card or PIN. |
@@ -161,6 +163,15 @@ DONE  Doe_BLS Renewal_signed.pdf  -- signed by SMITH.JOHN.A.0987654321, all 2 si
 | `cac-sign file.pdf --verify` | Checks every signature: intact, signer trusted on this Mac, later changes only form filling. Exits 1 if one fails. |
 | `cac-sign --list-certs` | Lists the certificates on the inserted CAC. |
 | `cac-sign --history` | Lists what you've signed with this tool, newest first. |
+| `cac-sign --tool inspect form.pdf --only-blank` | Compact JSON of fields & signature roles for local/shell agents (also `fill`, `render`, `verify`, `open`; never signs). |
+| `cac-sign --mcp` | Zero-network local stdio MCP server (`<= 2 KB` schema; `inspect_form`, `fill_form`, `render_preview`, `verify_signatures`, `open_in_app`; no signing or PIN tools). |
+
+### Local agent integration (`--tool` and `--mcp`)
+
+Agents can inspect forms, fill unsigned copies (`--no-sign`), render PNG page previews to check layout, verify signatures, and open the filled PDF in `CACSign.app` for you to review and sign with your CAC. Neither mode exposes any signing, smart-card, or PIN capability:
+
+- **Shell & local-model agents (`--tool`, zero standing context cost):** Run `cac-sign --tool inspect|fill|render|verify|open` on demand. `inspect` strips default `false`/`null` flags, bounding boxes (opt-in via `--include-boxes`), and personal `identity.json` autocomplete values, with `--page` and `--only-blank` filters. `render` writes a `0600` PNG file and returns its path rather than raw image bytes.
+- **MCP clients (`--mcp`):** Runs a lazy-loading stdio JSON-RPC server (`tools/list` ~1.6 KB, ~28 ms cold start, zero network calls) backed by the exact same compact tool layer.
 
 Checkboxes take `yes`/`no`, radio buttons the option name, text boxes any text.
 Several files at once work too (`cac-sign ~/Downloads/*Renewal.pdf`). The CAC's

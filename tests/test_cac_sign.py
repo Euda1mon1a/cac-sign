@@ -1876,3 +1876,66 @@ console.log(JSON.stringify(ctx.go(JSON.parse(fs.readFileSync(process.env.MF, "ut
     assert signed["ok"], signed
     assert not cac_sign_editor.reader_problems(signed["output"])
     assert all(s["ok"] for s in verify_signatures(signed["output"]))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="CoreGraphics")
+def test_reader_views_tolerate_subpixel_rect_rounding_but_block_real_shifts(applicant_signed, monkeypatch):
+    real_cg = pdf_readers._cg_view
+
+    def shifted(delta):
+        def _fake(doc):
+            pages = real_cg(doc)
+            content, annots = pages[0]
+            first = annots[0]
+            r = first[1]
+            nudged = (first[0], (r[0], r[1], round(r[2] + delta, 2), r[3]), first[2], first[3], first[4])
+            return [(content, [nudged] + annots[1:])] + pages[1:]
+        return _fake
+
+    # A 0.01 pt rounding cliff (e.g. .xx5 parsed differently by CoreGraphics vs pikepdf) must pass.
+    pdf_readers._reader_problems.cache_clear()
+    monkeypatch.setattr(pdf_readers, "_cg_view", shifted(0.01))
+    try:
+        assert cac_sign_editor.reader_problems(str(applicant_signed)) == []
+    finally:
+        pdf_readers._reader_problems.cache_clear()
+
+    # A real 0.05 pt shift in an annotation rect must still block signing.
+    monkeypatch.setattr(pdf_readers, "_cg_view", shifted(0.05))
+    try:
+        problems = cac_sign_editor.reader_problems(str(applicant_signed))
+        assert any("Apple's PDF reader and qpdf disagree" in p for p in problems)
+    finally:
+        pdf_readers._reader_problems.cache_clear()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="PDFKit")
+def test_detects_under_line_captions_and_splits_signature_date_line(tmp_path):
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    pdf_path = tmp_path / "ack_letter.pdf"
+    c = rl_canvas.Canvas(str(pdf_path), pagesize=(612, 792))
+    c.setFont("Helvetica", 11)
+    c.drawString(72, 620, "I, __________________________________(printed name), acknowledge this notice.")
+    c.drawString(66, 540, "_____________________________________________")
+    c.drawString(66, 526, "Child's Name")
+    c.drawString(66, 480, "_____________________________________________")
+    c.drawString(66, 466, "Sponsor's Name")
+    c.drawString(66, 420, "____________________________________________________________________")
+    c.drawString(66, 406, "Sponsor's Signature")
+    c.drawString(320, 406, "Date")
+    c.showPage()
+    c.save()
+
+    model = cac_sign_editor.review_model(str(pdf_path))
+    assert not model["blocked"]
+    labels = [f["label"] for f in model["fields"]]
+    assert "printed name" in labels
+    assert "Child's Name" in labels
+    assert "Sponsor's Name" in labels
+    assert "Date" in labels
+    sig = model["suggested_signature"]
+    assert sig is not None and sig["label"] == "Sponsor's Signature"
+    date_box = next(f["widgets"][0]["box"] for f in model["fields"] if f["label"] == "Date")
+    assert sig["box"][2] < date_box[0]  # non-overlapping split along the shared underline
+

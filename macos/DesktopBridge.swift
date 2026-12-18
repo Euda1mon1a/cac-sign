@@ -393,6 +393,7 @@ public actor DesktopBridge {
         additions: [FieldAddition],
         mode: String,
         field: String?,
+        fields: [String]? = nil,
         page: Int?,
         box: [Double]?,
         opensc: Bool
@@ -407,6 +408,9 @@ public actor DesktopBridge {
             "page": page as Any? ?? NSNull(),
             "box": box as Any? ?? NSNull()
         ]
+        if let fields, !fields.isEmpty {
+            params["fields"] = fields
+        }
         if field == nil { params["field"] = NSNull() }
         return try await request(op: "prepare", params: params)
     }
