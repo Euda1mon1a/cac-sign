@@ -39,6 +39,16 @@ public struct PostSignActionBar: View {
                             .lineLimit(1)
                     }
 
+                    VaultConsensusSeal(
+                        state: .from(
+                            blocked: session.inspected.blocked,
+                            warnings: session.inspected.warnings,
+                            signed: true,
+                            signatures: session.signedSummaries
+                        ),
+                        compact: true
+                    )
+
                     Spacer(minLength: 8)
 
                     draggablePill(for: signedURL)
@@ -103,7 +113,11 @@ public struct PostSignActionBar: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
             .sheet(isPresented: $showQuickLookSheet) {
-                SignedPDFQuickLookSheet(url: signedURL, pageModels: session.inspected.pages)
+                SignedPDFQuickLookSheet(
+                    originalURL: URL(fileURLWithPath: session.inspected.pdf_path),
+                    signedURL: signedURL,
+                    pageModels: session.inspected.pages
+                )
             }
             .alert("No Mail Client Configured", isPresented: $showNoMailAlert) {
                 Button("Reveal in Finder") {
@@ -157,47 +171,174 @@ public struct PostSignActionBar: View {
 }
 
 private struct SignedPDFQuickLookSheet: View {
-    let url: URL
+    enum CompareMode: String, CaseIterable, Identifiable {
+        case signed = "Signed"
+        case swipe = "Swipe Compare"
+        case overlay = "Opacity Blend"
+        var id: String { rawValue }
+    }
+
+    let originalURL: URL
+    let signedURL: URL
     let pageModels: [PageSizeModel]
     @Environment(\.dismiss) private var dismiss
+    @State private var compareMode: CompareMode = .signed
+    @State private var splitFraction: Double = 0.5
+    @State private var overlayOpacity: Double = 0.55
+    @State private var zoom: Double = 0.9
+
+    private var hasDistinctOriginal: Bool {
+        originalURL.standardizedFileURL != signedURL.standardizedFileURL &&
+        FileManager.default.fileExists(atPath: originalURL.path)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label(url.lastPathComponent, systemImage: "doc.text.magnifyingglass")
+            HStack(spacing: 12) {
+                Label(signedURL.lastPathComponent, systemImage: "doc.text.magnifyingglass")
                     .font(.headline)
+                    .lineLimit(1)
                 Spacer()
+                if hasDistinctOriginal {
+                    Picker("Compare", selection: $compareMode) {
+                        ForEach(CompareMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 286)
+                }
+                HStack(spacing: 4) {
+                    Button { zoom = max(0.6, zoom - 0.15) } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Text("\(Int((zoom * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .frame(width: 40)
+                    Button { zoom = min(2.0, zoom + 0.15) } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
                 Button("Open in Preview") {
-                    NSWorkspace.shared.open(url)
+                    NSWorkspace.shared.open(signedURL)
                 }
                 .buttonStyle(.bordered)
-                Button("Done") {
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.cancelAction)
+                .controlSize(.small)
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(12)
             .background(.ultraThinMaterial)
 
+            if hasDistinctOriginal && compareMode != .signed {
+                Divider()
+                HStack(spacing: 12) {
+                    if compareMode == .swipe {
+                        Text("Original")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Slider(value: $splitFraction, in: 0.05...0.95)
+                            .frame(maxWidth: 260)
+                        Text("Signed")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(vaultHex: 0x3ec47d))
+                        Text("Drag divider directly on any page to inspect changes.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Original 0%")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Slider(value: $overlayOpacity, in: 0.0...1.0)
+                            .frame(maxWidth: 260)
+                        Text("Signed \(Int((overlayOpacity * 100).rounded()))%")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Color(vaultHex: 0x3ec47d))
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color(nsColor: .controlBackgroundColor))
+            }
+
             Divider()
 
-            ScrollView {
+            ScrollView([.vertical, .horizontal]) {
                 LazyVStack(spacing: 16) {
-                    let count = max(1, CGPDFDocumentCache.shared.pageCount(for: url))
+                    let count = max(1, CGPDFDocumentCache.shared.pageCount(for: signedURL))
                     ForEach(0..<count, id: \.self) { idx in
                         let sizeModel = pageModels.indices.contains(idx) ? pageModels[idx] : PageSizeModel(w: 612, h: 792)
-                        CGPDFPageView(pdfURL: url, pageIndex: idx)
-                            .frame(width: sizeModel.w * 0.9, height: sizeModel.h * 0.9)
+                        let w = sizeModel.w * zoom
+                        let h = sizeModel.h * zoom
+                        comparePage(index: idx, width: w, height: h)
+                            .frame(width: w, height: h)
                             .background(Color.white)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+                            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
                     }
                 }
                 .padding(20)
+                .frame(maxWidth: .infinity)
             }
             .background(Color(nsColor: .underPageBackgroundColor))
         }
-        .frame(minWidth: 700, minHeight: 620)
+        .frame(minWidth: 820, minHeight: 660)
+    }
+
+    @ViewBuilder
+    private func comparePage(index idx: Int, width: CGFloat, height: CGFloat) -> some View {
+        if !hasDistinctOriginal || compareMode == .signed {
+            CGPDFPageView(pdfURL: signedURL, pageIndex: idx)
+        } else if compareMode == .overlay {
+            ZStack {
+                CGPDFPageView(pdfURL: originalURL, pageIndex: idx)
+                CGPDFPageView(pdfURL: signedURL, pageIndex: idx)
+                    .opacity(overlayOpacity)
+            }
+        } else {
+            let splitX = max(2, min(width - 2, width * splitFraction))
+            let spaceName = "comparePage_\(idx)"
+            ZStack(alignment: .topLeading) {
+                CGPDFPageView(pdfURL: signedURL, pageIndex: idx)
+                CGPDFPageView(pdfURL: originalURL, pageIndex: idx)
+                    .mask(alignment: .leading) {
+                        Rectangle().frame(width: splitX, height: height)
+                    }
+                // Bronze-gold interactive divider curtain
+                ZStack {
+                    Rectangle()
+                        .fill(Color(vaultHex: 0xc98a2c))
+                        .frame(width: 2, height: height)
+                        .shadow(color: .black.opacity(0.45), radius: 2)
+                    Circle()
+                        .fill(Color(vaultHex: 0xc98a2c))
+                        .frame(width: 22, height: 22)
+                        .overlay(
+                            Image(systemName: "chevron.left.chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                        )
+                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                }
+                .frame(width: 28, height: height)
+                .contentShape(Rectangle())
+                .offset(x: splitX - 14)
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named(spaceName))
+                        .onChanged { value in
+                            splitFraction = max(0.05, min(0.95, Double(value.location.x / max(1, width))))
+                        }
+                )
+            }
+            .coordinateSpace(name: spaceName)
+        }
     }
 }

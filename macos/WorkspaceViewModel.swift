@@ -219,6 +219,8 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var showQuickSignConfirmSheet: Bool = false
     @Published public var quickSignSummaryAlert: String?
     @Published public var verifyResultSheet: VerifyResult?
+    @Published public var showCommandPalette: Bool = false
+    @Published public var consensusBurstKey: UUID?
 
     private var overlaySequence: Int = 1
 
@@ -864,6 +866,9 @@ public final class WorkspaceViewModel: ObservableObject {
                     sessions[idx].signedSummaries = res.signatures ?? []
                     sessions[idx].lastStatusText = res.text
                 }
+                if let sigs = res.signatures, !sigs.isEmpty, sigs.allSatisfy(\.ok) {
+                    consensusBurstKey = UUID()
+                }
                 showPreSignSheet = false
                 activePrepareResult = nil
                 bannerInfo = res.text.isEmpty ? "Signed & verified \(res.name ?? "")." : res.text
@@ -981,6 +986,7 @@ public final class WorkspaceViewModel: ObservableObject {
             ledger = led
         }
         if bannerError == nil {
+            if signedCount > 0 { consensusBurstKey = UUID() }
             let note = skippedForAck > 0 ? " (\(skippedForAck) skipped for manual warning review)" : ""
             bannerInfo = "Batch signed \(signedCount) document\(signedCount == 1 ? "" : "s")\(note)."
         }
@@ -1151,7 +1157,11 @@ public final class WorkspaceViewModel: ObservableObject {
 
     public func verifySignedFile(path filePath: String) async {
         do {
-            verifyResultSheet = try await DesktopBridge.shared.verify(path: filePath)
+            let result = try await DesktopBridge.shared.verify(path: filePath)
+            if result.reader_problems.isEmpty && !result.signatures.isEmpty && result.signatures.allSatisfy(\.ok) {
+                consensusBurstKey = UUID()
+            }
+            verifyResultSheet = result
         } catch {
             bannerError = error.localizedDescription
         }

@@ -9,6 +9,157 @@ public struct MainWindowView: View {
     @State private var showCardPopover: Bool = false
     @State private var isDropTargeted: Bool = false
     @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
+    @AppStorage("cacsignAmbientIntensity") private var ambientIntensityRaw: String = VaultAmbientIntensity.balanced.rawValue
+    @Environment(\.openSettings) private var openSettings
+
+    private var ambientIntensity: VaultAmbientIntensity {
+        VaultAmbientIntensity(rawValue: ambientIntensityRaw) ?? .balanced
+    }
+
+    private var ambientMood: VaultFieldMood {
+        if vm.bannerError != nil || (vm.currentSession?.isBlocked ?? false) {
+            return .wardCrimson
+        }
+        if let session = vm.currentSession, session.signedOutputURL != nil {
+            if session.signedSummaries.contains(where: { !$0.ok }) {
+                return .wardCrimson
+            }
+            if !session.signedSummaries.isEmpty && session.signedSummaries.allSatisfy(\.ok) {
+                return .grove
+            }
+        }
+        switch tokenMonitor.status.readiness {
+        case .ready: return .ironbark
+        case .expiringSoon: return .forge
+        case .untrustedRoots, .error: return .wardCrimson
+        case .noCard: return .mending
+        }
+    }
+
+    private var ambientEnergy: Double {
+        if ambientMood == .wardCrimson { return 0.62 }
+        if ambientMood == .grove { return 0.50 }
+        if ambientMood == .forge { return 0.44 }
+        if ambientMood == .ironbark { return 0.36 }
+        return 0.18
+    }
+
+    private var paletteItems: [VaultPaletteItem] {
+        var items: [VaultPaletteItem] = [
+            VaultPaletteItem(
+                id: "open-file",
+                title: "Open PDF or DOCX…",
+                subtitle: "Inspect a form locally on this Mac",
+                category: "File",
+                systemImage: "folder",
+                shortcut: "⌘O",
+                keywords: ["open", "pdf", "docx", "import", "form"]
+            ) { CACSignFilePanel.presentOpenPanel(vm: vm) },
+            VaultPaletteItem(
+                id: "toggle-queue",
+                title: vm.showQueueSidebar ? "Hide Queue Sidebar" : "Show Queue Sidebar",
+                subtitle: "Batch queue panel (\(vm.sessions.count) open)",
+                category: "View",
+                systemImage: "sidebar.left",
+                shortcut: "⌘\\",
+                keywords: ["queue", "sidebar", "batch", "files"]
+            ) { vm.showQueueSidebar.toggle() },
+            VaultPaletteItem(
+                id: "toggle-inspector",
+                title: vm.showInspector ? "Hide Inspector" : "Show Inspector",
+                subtitle: "Fields, signature slots, and 3-reader seal",
+                category: "View",
+                systemImage: "sidebar.right",
+                shortcut: "⌘I",
+                keywords: ["inspector", "fields", "signatures", "seal"]
+            ) { if vm.currentSession != nil { vm.showInspector.toggle() } },
+            VaultPaletteItem(
+                id: "refresh-card",
+                title: "Refresh Card Status",
+                subtitle: "Re-scan smart-card reader and root trust",
+                category: "Card",
+                systemImage: "arrow.clockwise.circle",
+                keywords: ["cac", "piv", "smart card", "token", "refresh", "cert"]
+            ) { TokenMonitor.shared.refreshNow() },
+            VaultPaletteItem(
+                id: "cycle-ambient",
+                title: "Cycle Ambient Intensity (\(ambientIntensity.label))",
+                subtitle: "Switch Metal perimeter halo: Quiet / Balanced / Wild",
+                category: "Appearance",
+                systemImage: "sparkles",
+                keywords: ["ambient", "metal", "halo", "quiet", "balanced", "wild", "intensity"]
+            ) {
+                let next = ambientIntensity.next
+                ambientIntensityRaw = next.rawValue
+                vm.bannerInfo = "Ambient field intensity set to \(next.label)."
+            },
+            VaultPaletteItem(
+                id: "open-settings",
+                title: "Open Settings",
+                subtitle: "Personas, profiles, ink signature, and diagnostics",
+                category: "App",
+                systemImage: "gearshape",
+                shortcut: "⌘,",
+                keywords: ["settings", "preferences", "persona", "profile", "diagnostics"]
+            ) { openSettings() },
+            VaultPaletteItem(
+                id: "lock-screen",
+                title: "Lock Screen",
+                subtitle: "Hide document workspace and ephemeral patient state",
+                category: "Privacy",
+                systemImage: "lock.shield.fill",
+                shortcut: "⇧⌘L",
+                keywords: ["lock", "privacy", "shield", "hide"]
+            ) {
+                vm.showCommandPalette = false
+                vm.isPrivacyLocked = true
+            }
+        ]
+        if let session = vm.currentSession {
+            if !session.isBlocked && session.signedOutputURL == nil {
+                items.insert(
+                    VaultPaletteItem(
+                        id: "fill-matched",
+                        title: "Fill Matched Blank Fields",
+                        subtitle: "Apply saved signer profile matches to blank inputs",
+                        category: "Form",
+                        systemImage: "wand.and.rays",
+                        shortcut: "⇧⌘K",
+                        keywords: ["fill", "autofill", "matched", "persona"]
+                    ) { vm.fillAllMatched() },
+                    at: 1
+                )
+            }
+            if !session.isBlocked && session.hasSignTarget {
+                items.insert(
+                    VaultPaletteItem(
+                        id: "review-sign",
+                        title: "Review & Sign…",
+                        subtitle: "Stage snapshot and run 3-reader pre-flight gate",
+                        category: "Sign",
+                        systemImage: "signature",
+                        shortcut: "⌘↩",
+                        keywords: ["sign", "review", "cac", "commit"]
+                    ) { Task { await vm.beginSignReview() } },
+                    at: 1
+                )
+            }
+            if let outURL = session.signedOutputURL {
+                items.insert(
+                    VaultPaletteItem(
+                        id: "verify-output",
+                        title: "Verify Signed Output",
+                        subtitle: outURL.lastPathComponent,
+                        category: "Verify",
+                        systemImage: "checkmark.seal",
+                        keywords: ["verify", "qpdf", "pyhanko", "coregraphics", "consensus"]
+                    ) { Task { await vm.verifySignedFile(path: outURL.path) } },
+                    at: 1
+                )
+            }
+        }
+        return items
+    }
 
     public init(vm: WorkspaceViewModel) {
         self.vm = vm
@@ -19,7 +170,8 @@ public struct MainWindowView: View {
             WorkspaceHeaderToolbar(
                 vm: vm,
                 tokenMonitor: tokenMonitor,
-                showCardPopover: $showCardPopover
+                showCardPopover: $showCardPopover,
+                paletteAccent: ambientMood.accentColor
             )
 
             Divider()
@@ -75,37 +227,49 @@ public struct MainWindowView: View {
                 }
             }
         }
+        .overlay {
+            if !vm.isPrivacyLocked {
+                VaultAmbientFieldView(
+                    mood: ambientMood,
+                    energy: ambientEnergy,
+                    intensity: ambientIntensity,
+                    burstKey: vm.consensusBurstKey
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             guard !vm.isPrivacyLocked else { return false }
             return handleFileDrop(providers: providers)
         }
         .overlay {
+            if vm.showCommandPalette && !vm.isPrivacyLocked {
+                VaultCommandPaletteOverlay(
+                    isPresented: $vm.showCommandPalette,
+                    items: paletteItems,
+                    accent: ambientMood.accentColor
+                )
+            }
+        }
+        .overlay {
             if vm.isPrivacyLocked {
-                VStack(spacing: 14) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 44))
-                        .foregroundStyle(.secondary)
-                    Text("CACSign Screen Locked")
-                        .font(.title2.weight(.semibold))
-                    Text("Document workspace and ephemeral patient info are hidden.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Button("Unlock Workspace") {
-                        vm.isPrivacyLocked = false
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
+                VaultPrivacyShieldView(intensity: ambientIntensity) {
+                    vm.isPrivacyLocked = false
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.regularMaterial)
             }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
-            if autoLockOnSleep { vm.isPrivacyLocked = true }
+            if autoLockOnSleep {
+                vm.showCommandPalette = false
+                vm.isPrivacyLocked = true
+            }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
-            if autoLockOnSleep { vm.isPrivacyLocked = true }
+            if autoLockOnSleep {
+                vm.showCommandPalette = false
+                vm.isPrivacyLocked = true
+            }
         }
         .sheet(isPresented: $vm.showPreSignSheet) {
             if let prep = vm.activePrepareResult {
@@ -168,6 +332,7 @@ private struct WorkspaceHeaderToolbar: View {
     @ObservedObject var vm: WorkspaceViewModel
     @ObservedObject var tokenMonitor: TokenMonitor
     @Binding var showCardPopover: Bool
+    var paletteAccent: Color = Color(vaultHex: 0x3ec47d)
 
     var body: some View {
         HStack(spacing: 8) {
@@ -271,7 +436,7 @@ private struct WorkspaceHeaderToolbar: View {
                     Button {
                         vm.fillAllMatched()
                     } label: {
-                        Label("Fill Matched Blank Fields (⌘K)", systemImage: "wand.and.rays")
+                        Label("Fill Matched Blank Fields (⇧⌘K)", systemImage: "wand.and.rays")
                     }
                     .disabled(vm.isBusy)
 
@@ -359,7 +524,13 @@ private struct WorkspaceHeaderToolbar: View {
                 .accessibilityLabel(vm.showInspector ? "Hide Inspector" : "Show Fields and Signatures")
             }
 
+            VaultPaletteTriggerButton(accent: paletteAccent, compact: true) {
+                guard !vm.isPrivacyLocked else { return }
+                vm.showCommandPalette = true
+            }
+
             Button {
+                vm.showCommandPalette = false
                 vm.isPrivacyLocked = true
             } label: {
                 Image(systemName: "lock")
@@ -584,17 +755,26 @@ private struct EmptyDropWorkspaceView: View {
     @Binding var isDropTargeted: Bool
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "doc.badge.plus")
-                .font(.system(size: 46, weight: .light))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : Color.secondary)
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .stroke(Color(vaultHex: 0xc98a2c).opacity(isDropTargeted ? 0.55 : 0.24), lineWidth: 1.5)
+                    .frame(width: 96, height: 96)
+                Circle()
+                    .stroke(Color(vaultHex: 0x3ec47d).opacity(isDropTargeted ? 0.65 : 0.20), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4]))
+                    .frame(width: 78, height: 78)
+                Image(systemName: "lock.doc.fill")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(isDropTargeted ? Color(vaultHex: 0x45d98e) : Color(vaultHex: 0xc98a2c))
+            }
 
             VStack(spacing: 5) {
                 Text("Drop a PDF or Word Form")
                     .font(.title2.weight(.semibold))
-                Text("Fill, verify, and CAC-sign locally on this Mac.")
+                Text("Inspect, fill, verify across three readers, and CAC-sign locally.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
 
             Button {
@@ -603,24 +783,103 @@ private struct EmptyDropWorkspaceView: View {
                 Label("Open Form…", systemImage: "folder")
             }
             .buttonStyle(.borderedProminent)
+            .tint(Color(vaultHex: 0x2ea06a))
             .controlSize(.large)
+
+            HStack(spacing: 12) {
+                HStack(spacing: 4) { VaultKeyHint("⌘O"); Text("Open") }
+                HStack(spacing: 4) { VaultKeyHint("⌘K"); Text("Command") }
+                HStack(spacing: 4) { VaultKeyHint("⇧⌘L"); Text("Lock") }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
         .padding(44)
-        .frame(maxWidth: 500, maxHeight: 320)
+        .frame(maxWidth: 520, maxHeight: 350)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.regularMaterial)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(
-                            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.32),
-                            style: StrokeStyle(lineWidth: isDropTargeted ? 2.5 : 1.5, dash: [8, 5])
+                            isDropTargeted ? Color(vaultHex: 0x45d98e) : Color(vaultHex: 0xc98a2c).opacity(0.32),
+                            style: StrokeStyle(lineWidth: isDropTargeted ? 2.2 : 1.2, dash: isDropTargeted ? [] : [8, 5])
                         )
                 )
         )
+        .shadow(color: isDropTargeted ? Color(vaultHex: 0x45d98e).opacity(0.22) : .black.opacity(0.10), radius: 18, y: 6)
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .underPageBackgroundColor))
+    }
+}
+
+private struct VaultPrivacyShieldView: View {
+    let intensity: VaultAmbientIntensity
+    let onUnlock: () -> Void
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 18) {
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    Color(vaultHex: 0x3ec47d).opacity(0.26),
+                                    Color(vaultHex: 0xc98a2c).opacity(0.12),
+                                    Color.clear
+                                ],
+                                center: .center,
+                                startRadius: 8,
+                                endRadius: 72
+                            )
+                        )
+                        .frame(width: 140, height: 140)
+                    Circle()
+                        .stroke(Color(vaultHex: 0xc98a2c).opacity(0.36), lineWidth: 1.4)
+                        .frame(width: 108, height: 108)
+                    Circle()
+                        .stroke(Color(vaultHex: 0x3ec47d).opacity(0.34), style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+                        .frame(width: 88, height: 88)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 46, weight: .medium))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Color(vaultHex: 0xf7e1a0), Color(vaultHex: 0xc98a2c), Color(vaultHex: 0x3ec47d)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .shadow(color: Color(vaultHex: 0x3ec47d).opacity(0.35), radius: 10)
+                }
+
+                VStack(spacing: 5) {
+                    Text("CACSign Screen Locked")
+                        .font(.title2.weight(.semibold))
+                    Text("Document workspace and ephemeral patient info are hidden.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button("Unlock Workspace", action: onUnlock)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(vaultHex: 0x2ea06a))
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+
+                HStack(spacing: 5) {
+                    VaultKeyHint("⇧⌘L")
+                    Text("Lock or unlock anytime")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(44)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.regularMaterial)
+        .vaultAmbientField(mood: .ironbark, energy: 0.24, intensity: intensity)
     }
 }
 
@@ -683,6 +942,16 @@ private struct RightFieldInspectorView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
+                VaultConsensusSeal(
+                    state: .from(
+                        blocked: session.inspected.blocked,
+                        warnings: session.inspected.warnings,
+                        signed: session.signedOutputURL != nil,
+                        signatures: session.signedSummaries
+                    ),
+                    compact: true
+                )
+
                 let unsignedSigs = session.unsignedSignatureFields
                 if unsignedSigs.count >= 2 {
                     Text("Signature Targets (\(session.selectedSignFields.count) of \(unsignedSigs.count))")
@@ -1139,6 +1408,16 @@ private struct PreSignReviewSheet: View {
     private var stagedAuditSidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                VaultConsensusSeal(
+                    state: .from(
+                        blocked: nil,
+                        warnings: prep.warnings ?? [],
+                        signed: false,
+                        signatures: [],
+                        preFlightReady: prep.ready
+                    )
+                )
+
                 if let prior = prep.signed_before, !prior.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("Previously Signed Input Bytes", systemImage: "clock.badge.exclamationmark")

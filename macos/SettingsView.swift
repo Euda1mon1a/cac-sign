@@ -515,6 +515,7 @@ private struct CardDiagnosticsSettingsTab: View {
     @ObservedObject var vm: WorkspaceViewModel
     @ObservedObject var tokenMonitor: TokenMonitor
     @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
+    @AppStorage("cacsignAmbientIntensity") private var ambientIntensityRaw: String = VaultAmbientIntensity.balanced.rawValue
 
     var body: some View {
         Form {
@@ -569,6 +570,18 @@ private struct CardDiagnosticsSettingsTab: View {
                         .padding(.vertical, 2)
                     }
                 }
+            }
+
+            Section("Appearance") {
+                Picker("Ambient Vault Field", selection: $ambientIntensityRaw) {
+                    ForEach(VaultAmbientIntensity.allCases) { level in
+                        Text(level.label).tag(level.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text("Subtle Metal perimeter halo driven strictly by local card status, reader consensus, macOS thermal state, and Reduce Motion. Zero network calls.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Privacy") {
@@ -704,6 +717,8 @@ public struct VerifySignatureResultSheet: View {
             }
 
             Divider()
+
+            VaultConsensusSeal(state: .from(verifyResult: result))
 
             if !result.reader_problems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {

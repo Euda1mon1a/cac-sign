@@ -175,11 +175,18 @@ public struct CACSignApp: App {
             }
 
             CommandMenu("Form") {
+                Button("Command Palette…") {
+                    guard !vm.isPrivacyLocked else { return }
+                    vm.showCommandPalette.toggle()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(vm.isPrivacyLocked)
+
                 Button("Fill Matched Blank Fields") {
                     vm.fillAllMatched()
                 }
-                .keyboardShortcut("k", modifiers: .command)
-                .disabled(vm.currentSession == nil || vm.isBusy)
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .disabled(vm.currentSession == nil || vm.isBusy || vm.isPrivacyLocked)
 
                 Button("Paste Patient from Clipboard (RAM Only)") {
                     vm.pastePatientFromClipboard()
@@ -229,6 +236,7 @@ public struct CACSignApp: App {
 
                 Button(vm.isPrivacyLocked ? "Unlock Screen" : "Hide & Lock Screen") {
                     vm.isPrivacyLocked.toggle()
+                    if vm.isPrivacyLocked { vm.showCommandPalette = false }
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
             }
