@@ -514,6 +514,7 @@ private struct SigningHistorySettingsTab: View {
 private struct CardDiagnosticsSettingsTab: View {
     @ObservedObject var vm: WorkspaceViewModel
     @ObservedObject var tokenMonitor: TokenMonitor
+    @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
 
     var body: some View {
         Form {
@@ -568,6 +569,13 @@ private struct CardDiagnosticsSettingsTab: View {
                         .padding(.vertical, 2)
                     }
                 }
+            }
+
+            Section("Privacy") {
+                Toggle("Auto-lock screen on sleep or user switch", isOn: $autoLockOnSleep)
+                Text("Hides the document workspace and ephemeral patient chip until unlocked. Shortcut: ⇧⌘L.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             Section("PKCS#11 Batch Mode") {

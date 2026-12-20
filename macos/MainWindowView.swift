@@ -8,6 +8,7 @@ public struct MainWindowView: View {
 
     @State private var showCardPopover: Bool = false
     @State private var isDropTargeted: Bool = false
+    @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
 
     public init(vm: WorkspaceViewModel) {
         self.vm = vm
@@ -28,7 +29,9 @@ public struct MainWindowView: View {
                     Image(systemName: "exclamationmark.octagon.fill")
                     Text(err).font(.caption.weight(.medium)).lineLimit(3)
                     Spacer()
-                    Button { vm.bannerError = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    Button { vm.bannerError = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss error")
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
@@ -39,7 +42,9 @@ public struct MainWindowView: View {
                     Image(systemName: "info.circle.fill")
                     Text(info).font(.caption).lineLimit(2)
                     Spacer()
-                    Button { vm.bannerInfo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    Button { vm.bannerInfo = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss message")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -71,7 +76,36 @@ public struct MainWindowView: View {
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleFileDrop(providers: providers)
+            guard !vm.isPrivacyLocked else { return false }
+            return handleFileDrop(providers: providers)
+        }
+        .overlay {
+            if vm.isPrivacyLocked {
+                VStack(spacing: 14) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 44))
+                        .foregroundStyle(.secondary)
+                    Text("CACSign Screen Locked")
+                        .font(.title2.weight(.semibold))
+                    Text("Document workspace and ephemeral patient info are hidden.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button("Unlock Workspace") {
+                        vm.isPrivacyLocked = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.regularMaterial)
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            if autoLockOnSleep { vm.isPrivacyLocked = true }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
+            if autoLockOnSleep { vm.isPrivacyLocked = true }
         }
         .sheet(isPresented: $vm.showPreSignSheet) {
             if let prep = vm.activePrepareResult {
@@ -151,6 +185,7 @@ private struct WorkspaceHeaderToolbar: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .help(vm.showQueueSidebar ? "Hide Queue Sidebar (⌘\\)" : "Show Queue Sidebar (⌘\\)")
+            .accessibilityLabel(vm.showQueueSidebar ? "Hide Queue Sidebar" : "Show Queue Sidebar")
 
             cardStatusPill
 
@@ -171,6 +206,7 @@ private struct WorkspaceHeaderToolbar: View {
                     }
                     .buttonStyle(.plain)
                     .help("Clear ephemeral patient demographics from RAM")
+                    .accessibilityLabel("Clear ephemeral patient demographics")
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3.5)
@@ -199,6 +235,7 @@ private struct WorkspaceHeaderToolbar: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .accessibilityLabel("Zoom Out")
 
                     Button("\(Int((vm.zoomScale * 100).rounded()))%") {
                         vm.resetZoom()
@@ -206,12 +243,14 @@ private struct WorkspaceHeaderToolbar: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .font(.caption.monospacedDigit())
+                    .accessibilityLabel("Reset Zoom to 100 Percent")
 
                     Button { vm.adjustZoom(delta: 0.15) } label: {
                         Image(systemName: "plus.magnifyingglass")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .accessibilityLabel("Zoom In")
                 }
             }
 
@@ -317,7 +356,18 @@ private struct WorkspaceHeaderToolbar: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help(vm.showInspector ? "Hide Inspector (⌘I)" : "Show Fields & Signatures (⌘I)")
+                .accessibilityLabel(vm.showInspector ? "Hide Inspector" : "Show Fields and Signatures")
             }
+
+            Button {
+                vm.isPrivacyLocked = true
+            } label: {
+                Image(systemName: "lock")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Hide & Lock Screen (⇧⌘L)")
+            .accessibilityLabel("Hide and Lock Screen")
 
             SettingsLink {
                 Image(systemName: "gearshape")
@@ -325,6 +375,7 @@ private struct WorkspaceHeaderToolbar: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .help("Settings (⌘,)")
+            .accessibilityLabel("Settings")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

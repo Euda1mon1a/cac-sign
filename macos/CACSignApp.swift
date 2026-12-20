@@ -224,6 +224,13 @@ public struct CACSignApp: App {
                 }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(vm.currentSession == nil)
+
+                Divider()
+
+                Button(vm.isPrivacyLocked ? "Unlock Screen" : "Hide & Lock Screen") {
+                    vm.isPrivacyLocked.toggle()
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
             }
         }
 

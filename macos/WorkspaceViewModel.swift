@@ -186,6 +186,7 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var diagnostics: SystemDiagnostics?
     @Published public var inkStatus: InkStatus?
     @Published public var patientContext: PatientContext?
+    @Published public var isPrivacyLocked: Bool = false
 
     @Published public var activeTool: CanvasTool = .select
     @Published public var zoomScale: CGFloat = 1.0
