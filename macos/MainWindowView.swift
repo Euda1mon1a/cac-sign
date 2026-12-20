@@ -9,11 +9,20 @@ public struct MainWindowView: View {
     @State private var showCardPopover: Bool = false
     @State private var isDropTargeted: Bool = false
     @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
+    @AppStorage("cacsignAmbientEnabled") private var ambientEnabled: Bool = true
+    @AppStorage("cacsignAmbientLevel") private var ambientLevel: Double = 1.0
     @AppStorage("cacsignAmbientIntensity") private var ambientIntensityRaw: String = VaultAmbientIntensity.balanced.rawValue
     @Environment(\.openSettings) private var openSettings
 
     private var ambientIntensity: VaultAmbientIntensity {
         VaultAmbientIntensity(rawValue: ambientIntensityRaw) ?? .balanced
+    }
+
+    private var ambientIntensityBinding: Binding<VaultAmbientIntensity> {
+        Binding(
+            get: { ambientIntensity },
+            set: { ambientIntensityRaw = $0.rawValue }
+        )
     }
 
     private var ambientMood: VaultFieldMood {
@@ -82,16 +91,31 @@ public struct MainWindowView: View {
                 keywords: ["cac", "piv", "smart card", "token", "refresh", "cert"]
             ) { TokenMonitor.shared.refreshNow() },
             VaultPaletteItem(
+                id: "toggle-ambient",
+                title: "Toggle Ambient Aura On/Off",
+                subtitle: ambientEnabled
+                    ? "Currently on (\(ambientIntensity.label) · \(Int((ambientLevel * 100).rounded()))%) — turn off"
+                    : "Currently off — turn on Metal perimeter halo",
+                category: "Appearance",
+                systemImage: ambientEnabled ? "sparkles" : "eye.slash",
+                keywords: ["ambient", "aura", "toggle", "on", "off", "enable", "disable", "metal", "halo"]
+            ) {
+                ambientEnabled.toggle()
+                vm.bannerInfo = ambientEnabled ? "Ambient aura enabled." : "Ambient aura disabled."
+            },
+            VaultPaletteItem(
                 id: "cycle-ambient",
                 title: "Cycle Ambient Intensity (\(ambientIntensity.label))",
                 subtitle: "Switch Metal perimeter halo: Quiet / Balanced / Wild",
                 category: "Appearance",
-                systemImage: "sparkles",
+                systemImage: "dial.medium",
                 keywords: ["ambient", "metal", "halo", "quiet", "balanced", "wild", "intensity"]
             ) {
                 let next = ambientIntensity.next
                 ambientIntensityRaw = next.rawValue
-                vm.bannerInfo = "Ambient field intensity set to \(next.label)."
+                vm.bannerInfo = ambientEnabled
+                    ? "Ambient field intensity set to \(next.label)."
+                    : "Ambient field intensity set to \(next.label) (aura currently off)."
             },
             VaultPaletteItem(
                 id: "open-settings",
@@ -171,6 +195,9 @@ public struct MainWindowView: View {
                 vm: vm,
                 tokenMonitor: tokenMonitor,
                 showCardPopover: $showCardPopover,
+                ambientEnabled: $ambientEnabled,
+                ambientLevel: $ambientLevel,
+                ambientIntensity: ambientIntensityBinding,
                 paletteAccent: ambientMood.accentColor
             )
 
@@ -227,18 +254,14 @@ public struct MainWindowView: View {
                 }
             }
         }
-        .overlay {
-            if !vm.isPrivacyLocked {
-                VaultAmbientFieldView(
-                    mood: ambientMood,
-                    energy: ambientEnergy,
-                    intensity: ambientIntensity,
-                    burstKey: vm.consensusBurstKey
-                )
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-        }
+        .vaultAmbientField(
+            mood: ambientMood,
+            energy: ambientEnergy,
+            intensity: ambientIntensity,
+            level: ambientLevel,
+            enabled: ambientEnabled && !vm.isPrivacyLocked,
+            burstKey: vm.consensusBurstKey
+        )
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             guard !vm.isPrivacyLocked else { return false }
             return handleFileDrop(providers: providers)
@@ -254,7 +277,11 @@ public struct MainWindowView: View {
         }
         .overlay {
             if vm.isPrivacyLocked {
-                VaultPrivacyShieldView(intensity: ambientIntensity) {
+                VaultPrivacyShieldView(
+                    enabled: ambientEnabled,
+                    level: ambientLevel,
+                    intensity: ambientIntensity
+                ) {
                     vm.isPrivacyLocked = false
                 }
             }
@@ -332,6 +359,9 @@ private struct WorkspaceHeaderToolbar: View {
     @ObservedObject var vm: WorkspaceViewModel
     @ObservedObject var tokenMonitor: TokenMonitor
     @Binding var showCardPopover: Bool
+    @Binding var ambientEnabled: Bool
+    @Binding var ambientLevel: Double
+    @Binding var ambientIntensity: VaultAmbientIntensity
     var paletteAccent: Color = Color(vaultHex: 0x3ec47d)
 
     var body: some View {
@@ -523,6 +553,13 @@ private struct WorkspaceHeaderToolbar: View {
                 .help(vm.showInspector ? "Hide Inspector (⌘I)" : "Show Fields & Signatures (⌘I)")
                 .accessibilityLabel(vm.showInspector ? "Hide Inspector" : "Show Fields and Signatures")
             }
+
+            VaultAmbientPopoverButton(
+                enabled: $ambientEnabled,
+                level: $ambientLevel,
+                intensity: $ambientIntensity,
+                accent: paletteAccent
+            )
 
             VaultPaletteTriggerButton(accent: paletteAccent, compact: true) {
                 guard !vm.isPrivacyLocked else { return }
@@ -815,6 +852,8 @@ private struct EmptyDropWorkspaceView: View {
 }
 
 private struct VaultPrivacyShieldView: View {
+    let enabled: Bool
+    let level: Double
     let intensity: VaultAmbientIntensity
     let onUnlock: () -> Void
 
@@ -879,7 +918,7 @@ private struct VaultPrivacyShieldView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial)
-        .vaultAmbientField(mood: .ironbark, energy: 0.24, intensity: intensity)
+        .vaultAmbientField(mood: .ironbark, energy: 0.24, intensity: intensity, level: level, enabled: enabled)
     }
 }
 

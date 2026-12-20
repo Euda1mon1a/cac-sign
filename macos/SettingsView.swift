@@ -515,7 +515,16 @@ private struct CardDiagnosticsSettingsTab: View {
     @ObservedObject var vm: WorkspaceViewModel
     @ObservedObject var tokenMonitor: TokenMonitor
     @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
+    @AppStorage("cacsignAmbientEnabled") private var ambientEnabled: Bool = true
+    @AppStorage("cacsignAmbientLevel") private var ambientLevel: Double = 1.0
     @AppStorage("cacsignAmbientIntensity") private var ambientIntensityRaw: String = VaultAmbientIntensity.balanced.rawValue
+
+    private var ambientIntensityBinding: Binding<VaultAmbientIntensity> {
+        Binding(
+            get: { VaultAmbientIntensity(rawValue: ambientIntensityRaw) ?? .balanced },
+            set: { ambientIntensityRaw = $0.rawValue }
+        )
+    }
 
     var body: some View {
         Form {
@@ -573,13 +582,13 @@ private struct CardDiagnosticsSettingsTab: View {
             }
 
             Section("Appearance") {
-                Picker("Ambient Vault Field", selection: $ambientIntensityRaw) {
-                    ForEach(VaultAmbientIntensity.allCases) { level in
-                        Text(level.label).tag(level.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Text("Subtle Metal perimeter halo driven strictly by local card status, reader consensus, macOS thermal state, and Reduce Motion. Zero network calls.")
+                VaultAmbientControls(
+                    enabled: $ambientEnabled,
+                    level: $ambientLevel,
+                    intensity: ambientIntensityBinding,
+                    accent: VaultFieldMood.ironbark.accentColor
+                )
+                Text("Subtle Metal perimeter halo driven strictly by local card status, reader consensus, macOS thermal state, and Reduce Motion. Turning it off tears down the Metal view. Zero network calls.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

@@ -174,6 +174,7 @@ final class VaultAmbientMTKView: MTKView, MTKViewDelegate {
     private var mood: VaultFieldMood = .mending
     private var energy: Float = 0.2
     private var intensity: VaultAmbientIntensity = .balanced
+    private var level: Float = 1.0
     private var budget = VaultAmbientBudget.evaluate()
     private var isDark = true
     private var startTime = CACurrentMediaTime()
@@ -197,6 +198,7 @@ final class VaultAmbientMTKView: MTKView, MTKViewDelegate {
     }
 
     @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
+    deinit { NotificationCenter.default.removeObserver(self) }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func layout() { super.layout(); updateDrawable() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); updateRunState() }
@@ -219,6 +221,7 @@ final class VaultAmbientMTKView: MTKView, MTKViewDelegate {
         mood: VaultFieldMood,
         energy: Float,
         intensity: VaultAmbientIntensity,
+        level: Float = 1.0,
         reduceMotion: Bool,
         isDark: Bool,
         burstKey: UUID?
@@ -226,6 +229,7 @@ final class VaultAmbientMTKView: MTKView, MTKViewDelegate {
         self.mood = mood
         self.energy = max(0, min(1, energy))
         self.intensity = intensity
+        self.level = max(0.25, min(1.5, level))
         self.isDark = isDark
         self.budget = VaultAmbientBudget.evaluate(
             intensity: intensity,
@@ -252,7 +256,7 @@ final class VaultAmbientMTKView: MTKView, MTKViewDelegate {
         let now = CACurrentMediaTime()
         let pal = mood.palette
         var params: [SIMD4<Float>] = [
-            [Float(now - startTime), Float(bounds.width / max(1, bounds.height)), energy, intensity.gain],
+            [Float(now - startTime), Float(bounds.width / max(1, bounds.height)), energy, intensity.gain * level],
             [budget.particleBudget, Float(max(0, now - burstTime)), mood.isFrozen ? 1 : 0, isDark ? 1 : 0],
             rgb(pal.0), rgb(pal.1), rgb(pal.2),
         ]
@@ -269,6 +273,7 @@ public struct VaultAmbientFieldView: NSViewRepresentable {
     public var mood: VaultFieldMood
     public var energy: Double
     public var intensity: VaultAmbientIntensity
+    public var level: Double
     public var burstKey: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -277,11 +282,13 @@ public struct VaultAmbientFieldView: NSViewRepresentable {
         mood: VaultFieldMood,
         energy: Double = 0.25,
         intensity: VaultAmbientIntensity = .balanced,
+        level: Double = 1.0,
         burstKey: UUID? = nil
     ) {
         self.mood = mood
         self.energy = energy
         self.intensity = intensity
+        self.level = min(1.5, max(0.25, level))
         self.burstKey = burstKey
     }
 
@@ -296,10 +303,121 @@ public struct VaultAmbientFieldView: NSViewRepresentable {
             mood: mood,
             energy: Float(energy),
             intensity: intensity,
+            level: Float(level),
             reduceMotion: reduceMotion,
             isDark: colorScheme == .dark,
             burstKey: burstKey
         )
+    }
+
+    public static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
+        guard let mtk = nsView as? VaultAmbientMTKView else { return }
+        mtk.isPaused = true
+        mtk.delegate = nil
+        NotificationCenter.default.removeObserver(mtk)
+    }
+}
+
+/// Ambient aura controls: On/Off switch, continuous 0.25...1.5 slider, and Quiet/Balanced/Wild style picker.
+public struct VaultAmbientControls: View {
+    @Binding public var enabled: Bool
+    @Binding public var level: Double
+    @Binding public var intensity: VaultAmbientIntensity
+    public var accent: Color
+
+    public init(
+        enabled: Binding<Bool>,
+        level: Binding<Double>,
+        intensity: Binding<VaultAmbientIntensity>,
+        accent: Color = .accentColor
+    ) {
+        self._enabled = enabled
+        self._level = level
+        self._intensity = intensity
+        self.accent = accent
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Ambient aura", isOn: $enabled)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(accent)
+            if enabled {
+                HStack(spacing: 8) {
+                    Image(systemName: "sun.min")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $level, in: 0.25...1.5)
+                        .tint(accent)
+                        .accessibilityLabel("Ambient aura intensity")
+                    Image(systemName: "sun.max")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("\(Int((level * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 38, alignment: .trailing)
+                }
+                Picker("Style", selection: $intensity) {
+                    ForEach(VaultAmbientIntensity.allCases) { item in
+                        Text(item.label).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Ambient aura style")
+            }
+        }
+    }
+}
+
+/// Compact 1-click toolbar popover button exposing `VaultAmbientControls`.
+public struct VaultAmbientPopoverButton: View {
+    @Binding public var enabled: Bool
+    @Binding public var level: Double
+    @Binding public var intensity: VaultAmbientIntensity
+    public var accent: Color
+    @State private var showing = false
+
+    public init(
+        enabled: Binding<Bool>,
+        level: Binding<Double>,
+        intensity: Binding<VaultAmbientIntensity>,
+        accent: Color = .accentColor
+    ) {
+        self._enabled = enabled
+        self._level = level
+        self._intensity = intensity
+        self.accent = accent
+    }
+
+    public var body: some View {
+        Button {
+            showing.toggle()
+        } label: {
+            Image(systemName: enabled ? "sparkles" : "eye.slash")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(enabled ? accent : .secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    (enabled ? accent : Color.primary).opacity(enabled ? 0.12 : 0.05),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke((enabled ? accent : Color.primary).opacity(enabled ? 0.3 : 0.12), lineWidth: 0.75)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(enabled ? "Ambient aura: \(intensity.label) · \(Int((level * 100).rounded()))%" : "Ambient aura off")
+        .accessibilityLabel(enabled ? "Ambient aura controls" : "Ambient aura off")
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            VaultAmbientControls(enabled: $enabled, level: $level, intensity: $intensity, accent: accent)
+                .padding(14)
+                .frame(width: 264)
+        }
     }
 }
 
@@ -308,12 +426,24 @@ public extension View {
         mood: VaultFieldMood,
         energy: Double = 0.25,
         intensity: VaultAmbientIntensity = .balanced,
+        level: Double = 1.0,
+        enabled: Bool = true,
         burstKey: UUID? = nil
     ) -> some View {
         overlay {
-            VaultAmbientFieldView(mood: mood, energy: energy, intensity: intensity, burstKey: burstKey)
+            if enabled {
+                VaultAmbientFieldView(
+                    mood: mood,
+                    energy: energy,
+                    intensity: intensity,
+                    level: level,
+                    burstKey: burstKey
+                )
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+            } else {
+                EmptyView()
+            }
         }
     }
 }
