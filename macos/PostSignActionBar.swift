@@ -15,8 +15,15 @@ public struct PostSignActionBar: View {
     public var body: some View {
         if let signedURL = session.signedOutputURL {
             let outcome = session.signedOutcome
-            let tint: Color = outcome.kind == .needsCheck ? .orange : .green
+            let tint: Color = outcome.needsCheck ? .orange : .green
+            // Too long to share the row with the buttons, where it would be cut off.
+            let headlineOnTop = outcome.kind == .inkNeedsCheck
             VStack(alignment: .leading, spacing: 8) {
+                if headlineOnTop {
+                    Text(outcome.headline)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 12) {
                     Image(systemName: icon(for: outcome.kind))
                         .font(.title2)
@@ -25,18 +32,20 @@ public struct PostSignActionBar: View {
                         .background(Circle().fill(tint.gradient))
 
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(outcome.headline)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .layoutPriority(1)
-                            if let signer = outcome.signer {
-                                Text("• \(signer)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                        if !headlineOnTop {
+                            HStack(spacing: 6) {
+                                Text(outcome.headline)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                    .help(signer)
+                                    .layoutPriority(1)
+                                if let signer = outcome.signer {
+                                    Text("• \(signer)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .help(signer)
+                                }
                             }
                         }
                         Text(signedURL.lastPathComponent)
@@ -45,7 +54,7 @@ public struct PostSignActionBar: View {
                             .lineLimit(1)
                     }
 
-                    if outcome.kind != .ink {
+                    if outcome.showsSeal {
                         VaultConsensusSeal(
                             state: .from(
                                 blocked: session.inspected.blocked,
@@ -141,7 +150,7 @@ public struct PostSignActionBar: View {
     private func icon(for kind: SignedOutcome.Kind) -> String {
         switch kind {
         case .verified: return "checkmark.seal.fill"
-        case .needsCheck: return "exclamationmark.triangle.fill"
+        case .needsCheck, .inkNeedsCheck: return "exclamationmark.triangle.fill"
         case .ink: return "pencil.and.scribble"
         }
     }

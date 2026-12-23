@@ -744,6 +744,38 @@ private func testSignedOutcomeSaysWhatWasDone() {
     let broken = SignedOutcome(mode: .cac, signatures: [applicant, sig("Advisor", "ROE", ok: false)], signedBefore: ["Applicant"])
     check(broken.kind == .needsCheck, "A signature that does not check out must not read as verified")
     check(SignedOutcome(mode: .cac, signatures: [], signedBefore: []).kind == .needsCheck, "No signatures found is not verified")
+    check(broken.emailBody(fileName: "a.pdf").contains("Not every digital signature in it verified"), "The email draft must carry the caveat")
+}
+
+private func testInkOverFailedSignatureSaysSo() {
+    let failed = SignatureSummary(field: "Applicant", signer: "DOE.JANE.Q.1234567890", when: "14 Oct 2026 09:30", ok: false, detail: "")
+    let ink = SignedOutcome(mode: .ink, signatures: [failed], signedBefore: ["Applicant"])
+    check(ink.needsCheck && ink.showsSeal && ink.signer == nil, "Ink over a failed signature needs a check and shows the seal")
+    check(ink.headline.contains("Ink") && ink.headline.contains("Existing Digital Signature Did Not Verify"), "Headline must say both, got \(ink.headline)")
+    let body = ink.emailBody(fileName: "a.pdf")
+    check(body.contains("existing digital signature in it did not verify") && !body.contains("CAC-signed"), "Email draft must say both, got \(body)")
+
+    // Over a good earlier signature, or none, the wording stays plain and never claims a check.
+    for earlier in [[], [SignatureSummary(field: "Applicant", signer: "DOE", when: "", ok: true, detail: "")]] {
+        let plain = SignedOutcome(mode: .ink, signatures: earlier, signedBefore: ["Applicant"])
+        check(!plain.needsCheck && !plain.showsSeal && plain.headline == "Signed with Ink (Not a Digital Signature)", "Plain ink wording changed")
+        check(!plain.bannerText(fileName: "a.pdf").lowercased().contains("verified"), "Ink banner must not say verified")
+    }
+}
+
+private func testNoNewSignatureIsNotVerified() {
+    func sig(_ field: String?) -> SignatureSummary {
+        SignatureSummary(field: field, signer: "DOE.JANE.Q.1234567890", when: "14 Oct 2026 09:30", ok: true, detail: "")
+    }
+    // Only the applicant's earlier signature is in the file, or one that can't be told from it.
+    for only in [sig("Applicant"), sig(nil)] {
+        let outcome = SignedOutcome(mode: .cac, signatures: [only], signedBefore: ["Applicant"])
+        check(!outcome.showsSeal, "A seal over the earlier signature would read as verified")
+        check(outcome.kind == .needsCheck && outcome.signer == nil, "No new signature must not read as verified or borrow a name")
+        check(!outcome.emailBody(fileName: "a.pdf").contains("CAC-signed"), "Email draft must not claim a CAC signature")
+        check(!outcome.bannerText(fileName: "a.pdf").contains("& verified"), "Banner must not say verified")
+    }
+    check(FileFailure.unverified(["a.pdf", "b.pdf"]).hasPrefix("Signed, not verified: a.pdf, b.pdf."), "A batch must name unverified files")
 }
 
 private func testDisplayBoxRubberBandAndResize() {
@@ -838,6 +870,8 @@ struct NativeMacOSTests {
         testSignatureSlotSanitization()
         testDisplayBoxRubberBandAndResize()
         testSignedOutcomeSaysWhatWasDone()
+        testInkOverFailedSignatureSaysSo()
+        testNoNewSignatureIsNotVerified()
         testFileFailureSummaryNamesEachFile()
         testBlankFieldsInReadingOrder()
         try testServicesProvider()

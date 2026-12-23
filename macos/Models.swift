@@ -294,6 +294,11 @@ public struct FileFailure: Codable, Equatable, Sendable {
         }
         return "\(verb.capitalized) \(done) of \(total). Not \(verb): \(named.joined(separator: "; "))."
     }
+
+    /// Files a batch did sign, but where not every digital signature verified afterward.
+    public static func unverified(_ files: [String]) -> String {
+        "Signed, not verified: \(files.joined(separator: ", ")). Check each before sending."
+    }
 }
 
 public struct InspectBatchResponse: Codable, Equatable, Sendable {
@@ -541,35 +546,66 @@ public enum SignMode: String, Codable, Sendable {
 
 /// What the app may say about a file it just finished. Ink is a picture of a signature, so it is
 /// never called CAC-signed or verified, and a CAC result names the signature added now rather than
-/// an earlier signer's (the applicant's, on a form you counter-sign).
+/// an earlier signer's (the applicant's, on a form you counter-sign). One signature that fails, new
+/// or old, is enough to say so.
 public struct SignedOutcome: Equatable, Sendable {
-    public enum Kind: Equatable, Sendable { case verified, needsCheck, ink }
+    public enum Kind: Equatable, Sendable { case verified, needsCheck, ink, inkNeedsCheck }
 
     public let kind: Kind
+    /// The signer added in this step. Nil for ink, and when no new signature was found.
     public let signer: String?
+    /// The three-reader seal is a verdict on the digital signatures in the file. It would read as a
+    /// verdict on ink, or on a signature that isn't there, so then it shows only a failure.
+    public let showsSeal: Bool
 
     public init(mode: SignMode, signatures: [SignatureSummary], signedBefore: Set<String>) {
+        let failed = signatures.contains { !$0.ok }
         guard mode == .cac else {
-            kind = .ink
+            kind = failed ? .inkNeedsCheck : .ink
             signer = nil
+            showsSeal = failed
             return
         }
-        kind = !signatures.isEmpty && signatures.allSatisfy(\.ok) ? .verified : .needsCheck
-        let added = signatures.filter { !signedBefore.contains($0.field ?? "") }
-        signer = (added.last ?? signatures.last)?.signer
+        // Without a field name a signature can't be told from an earlier one, so it doesn't count as new.
+        let added = signatures.filter { sig in sig.field.map { !signedBefore.contains($0) } ?? false }
+        kind = added.isEmpty || failed ? .needsCheck : .verified
+        signer = added.last?.signer
+        showsSeal = !added.isEmpty || failed
     }
+
+    public var needsCheck: Bool { kind == .needsCheck || kind == .inkNeedsCheck }
 
     public var headline: String {
         switch kind {
         case .verified: return "Signed & Verified"
         case .needsCheck: return "Signed, Not Verified"
         case .ink: return "Signed with Ink (Not a Digital Signature)"
+        case .inkNeedsCheck: return "Signed with Ink. An Existing Digital Signature Did Not Verify"
         }
     }
 
+    /// For the message banner when the worker sends no text of its own.
+    public func bannerText(fileName: String) -> String {
+        kind == .verified ? "Signed & verified \(fileName)." : "\(headline): \(fileName)."
+    }
+
     public func emailBody(fileName: String) -> String {
-        let what = kind == .ink ? "PDF, signed with ink rather than a digital signature" : "CAC-signed PDF"
-        return "Attached is the \(what) (\(fileName)). Please review before sending."
+        let what: String
+        var caveat = ""
+        switch kind {
+        case .verified:
+            what = "CAC-signed PDF"
+        case .needsCheck where signer == nil:
+            what = "PDF"
+            caveat = " No new digital signature was found in it."
+        case .needsCheck:
+            what = "CAC-signed PDF"
+            caveat = " Not every digital signature in it verified."
+        case .ink, .inkNeedsCheck:
+            what = "PDF, signed with ink rather than a digital signature"
+            if kind == .inkNeedsCheck { caveat = " An existing digital signature in it did not verify." }
+        }
+        return "Attached is the \(what) (\(fileName)).\(caveat) Please review before sending."
     }
 }
 

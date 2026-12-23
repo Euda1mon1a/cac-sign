@@ -119,8 +119,14 @@ public struct DocumentSession: Identifiable, Equatable {
         SignedOutcome(
             mode: signedMode,
             signatures: signedSummaries,
-            signedBefore: Set(signatureFields.filter { $0.signature != nil }.map(\.name))
+            signedBefore: fieldsSignedBefore
         )
+    }
+
+    /// Fields that already held a signature when the source was opened. Signing writes a new file, so
+    /// this stays the state before signing.
+    public var fieldsSignedBefore: Set<String> {
+        Set(signatureFields.filter { $0.signature != nil }.map(\.name))
     }
 
     public var remainingUnsignedSignatureCount: Int {
@@ -887,6 +893,7 @@ public final class WorkspaceViewModel: ObservableObject {
         defer { isBusy = false; busyMessage = nil }
 
         await autosaveSignerFieldsIfChanged()
+        let signedBefore = currentSession?.fieldsSignedBefore ?? []
 
         do {
             let trimmedReason = signReason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -900,6 +907,7 @@ public final class WorkspaceViewModel: ObservableObject {
                 mode: mode
             )
             if res.signed {
+                let outcome = SignedOutcome(mode: mode, signatures: res.signatures ?? [], signedBefore: signedBefore)
                 if let idx = currentSessionIndex {
                     if let outPath = res.output {
                         sessions[idx].signedOutputURL = URL(fileURLWithPath: outPath)
@@ -908,12 +916,10 @@ public final class WorkspaceViewModel: ObservableObject {
                     sessions[idx].signedMode = mode
                     sessions[idx].lastStatusText = res.text
                 }
-                if let sigs = res.signatures, !sigs.isEmpty, sigs.allSatisfy(\.ok) {
-                    consensusBurstKey = UUID()
-                }
+                if outcome.kind == .verified { consensusBurstKey = UUID() }
                 showPreSignSheet = false
                 activePrepareResult = nil
-                bannerInfo = res.text.isEmpty ? "Signed & verified \(res.name ?? "")." : res.text
+                bannerInfo = res.text.isEmpty ? outcome.bannerText(fileName: res.name ?? "") : res.text
                 if let led = try? await DesktopBridge.shared.listLedger(limit: 100) {
                     ledger = led
                 }
@@ -951,6 +957,7 @@ public final class WorkspaceViewModel: ObservableObject {
         var signedCount = 0
         var skippedForAck = 0
         var failures: [FileFailure] = []
+        var unverified: [String] = []
 
         for sessionID in candidateIDs {
             guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { continue }
@@ -1020,7 +1027,9 @@ public final class WorkspaceViewModel: ObservableObject {
                         sessions[idx].signedOutputURL = URL(fileURLWithPath: outPath)
                     }
                     sessions[idx].signedSummaries = res.signatures ?? []
+                    sessions[idx].signedMode = .cac
                     sessions[idx].lastStatusText = res.text
+                    if sessions[idx].signedOutcome.needsCheck { unverified.append(doc.inspected.file) }
                 } else {
                     failures.append(FileFailure(file: doc.inspected.file, error: res.text))
                 }
@@ -1035,8 +1044,13 @@ public final class WorkspaceViewModel: ObservableObject {
         }
         if !failures.isEmpty {
             let note = FileFailure.summary("signed", done: signedCount, of: candidateIDs.count, failures: failures)
-                + (skippedForAck > 0 ? " \(skippedForAck) skipped for manual warning review." : "")
             bannerError = [bannerError, note].compactMap { $0 }.joined(separator: " ")
+        }
+        if !unverified.isEmpty {
+            bannerError = [bannerError, FileFailure.unverified(unverified)].compactMap { $0 }.joined(separator: " ")
+        }
+        if let err = bannerError, skippedForAck > 0 {
+            bannerError = err + " \(skippedForAck) skipped for manual warning review."
         }
         if bannerError == nil {
             if signedCount > 0 { consensusBurstKey = UUID() }

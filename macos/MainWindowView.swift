@@ -30,12 +30,8 @@ public struct MainWindowView: View {
             return .wardCrimson
         }
         if let session = vm.currentSession, session.signedOutputURL != nil {
-            if session.signedSummaries.contains(where: { !$0.ok }) {
-                return .wardCrimson
-            }
-            if !session.signedSummaries.isEmpty && session.signedSummaries.allSatisfy(\.ok) {
-                return .grove
-            }
+            if session.signedOutcome.needsCheck { return .wardCrimson }
+            if session.signedOutcome.kind == .verified { return .grove }
         }
         switch tokenMonitor.status.readiness {
         case .ready: return .ironbark
@@ -783,7 +779,7 @@ private struct QueueSidebarView: View {
 
     private func queueBadge(for item: DocumentSession) -> some View {
         let (label, color): (String, Color) = {
-            if item.signedOutputURL != nil { return ("Signed", .green) }
+            if item.signedOutputURL != nil { return item.signedOutcome.needsCheck ? ("Not Verified", .orange) : ("Signed", .green) }
             if item.isBlocked { return ("Blocked", .red) }
             if !item.unresolvedChoiceGroups.isEmpty { return ("Choice", .orange) }
             if !item.inspected.warnings.isEmpty || !item.advisoryFields.isEmpty { return ("Review", .orange) }
@@ -993,15 +989,17 @@ private struct RightFieldInspectorView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                VaultConsensusSeal(
-                    state: .from(
-                        blocked: session.inspected.blocked,
-                        warnings: session.inspected.warnings,
-                        signed: session.signedOutputURL != nil,
-                        signatures: session.signedSummaries
-                    ),
-                    compact: true
-                )
+                if session.signedOutputURL == nil || session.signedOutcome.showsSeal {
+                    VaultConsensusSeal(
+                        state: .from(
+                            blocked: session.inspected.blocked,
+                            warnings: session.inspected.warnings,
+                            signed: session.signedOutputURL != nil,
+                            signatures: session.signedSummaries
+                        ),
+                        compact: true
+                    )
+                }
 
                 let unsignedSigs = session.unsignedSignatureFields
                 if unsignedSigs.count >= 2 {
