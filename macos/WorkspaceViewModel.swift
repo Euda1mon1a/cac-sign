@@ -19,6 +19,7 @@ public struct DocumentSession: Identifiable, Equatable {
     public var placedSignature: SuggestedSignatureBox?
     public var signedOutputURL: URL?
     public var signedSummaries: [SignatureSummary]
+    public var signedMode: SignMode
     public var lastStatusText: String?
     public var undoStack: [UndoSnapshot]
     public var redoStack: [UndoSnapshot]
@@ -56,6 +57,7 @@ public struct DocumentSession: Identifiable, Equatable {
         }
         self.signedOutputURL = nil
         self.signedSummaries = []
+        self.signedMode = .cac
         self.lastStatusText = nil
         self.undoStack = []
         self.redoStack = []
@@ -73,6 +75,7 @@ public struct DocumentSession: Identifiable, Equatable {
         lhs.placedSignature == rhs.placedSignature &&
         lhs.signedOutputURL == rhs.signedOutputURL &&
         lhs.signedSummaries == rhs.signedSummaries &&
+        lhs.signedMode == rhs.signedMode &&
         lhs.lastStatusText == rhs.lastStatusText &&
         lhs.undoStack.count == rhs.undoStack.count &&
         lhs.redoStack.count == rhs.redoStack.count
@@ -109,6 +112,15 @@ public struct DocumentSession: Identifiable, Equatable {
         return groups.filter { g in
             !(byGroup[g] ?? []).contains(where: { chosen.contains($0.name) })
         }
+    }
+
+    /// How the output was signed, for the post-sign bar and the email draft.
+    public var signedOutcome: SignedOutcome {
+        SignedOutcome(
+            mode: signedMode,
+            signatures: signedSummaries,
+            signedBefore: Set(signatureFields.filter { $0.signature != nil }.map(\.name))
+        )
     }
 
     public var remainingUnsignedSignatureCount: Int {
@@ -864,6 +876,7 @@ public final class WorkspaceViewModel: ObservableObject {
                         sessions[idx].signedOutputURL = URL(fileURLWithPath: outPath)
                     }
                     sessions[idx].signedSummaries = res.signatures ?? []
+                    sessions[idx].signedMode = mode
                     sessions[idx].lastStatusText = res.text
                 }
                 if let sigs = res.signatures, !sigs.isEmpty, sigs.allSatisfy(\.ok) {

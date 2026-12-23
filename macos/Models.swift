@@ -487,6 +487,40 @@ public enum SignMode: String, Codable, Sendable {
     case ink
 }
 
+/// What the app may say about a file it just finished. Ink is a picture of a signature, so it is
+/// never called CAC-signed or verified, and a CAC result names the signature added now rather than
+/// an earlier signer's (the applicant's, on a form you counter-sign).
+public struct SignedOutcome: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable { case verified, needsCheck, ink }
+
+    public let kind: Kind
+    public let signer: String?
+
+    public init(mode: SignMode, signatures: [SignatureSummary], signedBefore: Set<String>) {
+        guard mode == .cac else {
+            kind = .ink
+            signer = nil
+            return
+        }
+        kind = !signatures.isEmpty && signatures.allSatisfy(\.ok) ? .verified : .needsCheck
+        let added = signatures.filter { !signedBefore.contains($0.field ?? "") }
+        signer = (added.last ?? signatures.last)?.signer
+    }
+
+    public var headline: String {
+        switch kind {
+        case .verified: return "Signed & Verified"
+        case .needsCheck: return "Signed, Not Verified"
+        case .ink: return "Signed with Ink (Not a Digital Signature)"
+        }
+    }
+
+    public func emailBody(fileName: String) -> String {
+        let what = kind == .ink ? "PDF, signed with ink rather than a digital signature" : "CAC-signed PDF"
+        return "Attached is the \(what) (\(fileName)). Please review before sending."
+    }
+}
+
 /// The saved signature lifted from a PDF signed in Preview (`ink_status` / `ink_save`).
 public struct InkStatus: Codable, Equatable, Sendable {
     public let saved: Bool

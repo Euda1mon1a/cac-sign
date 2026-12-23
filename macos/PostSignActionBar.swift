@@ -14,23 +14,29 @@ public struct PostSignActionBar: View {
 
     public var body: some View {
         if let signedURL = session.signedOutputURL {
+            let outcome = session.signedOutcome
+            let tint: Color = outcome.kind == .needsCheck ? .orange : .green
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
-                    Image(systemName: "checkmark.seal.fill")
+                    Image(systemName: icon(for: outcome.kind))
                         .font(.title2)
                         .foregroundStyle(.white)
                         .padding(6)
-                        .background(Circle().fill(Color.green.gradient))
+                        .background(Circle().fill(tint.gradient))
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text("Signed & Verified")
+                            Text(outcome.headline)
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                            if let firstSig = session.signedSummaries.first {
-                                Text("• \(firstSig.signer)")
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            if let signer = outcome.signer {
+                                Text("• \(signer)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .help(signer)
                             }
                         }
                         Text(signedURL.lastPathComponent)
@@ -39,15 +45,17 @@ public struct PostSignActionBar: View {
                             .lineLimit(1)
                     }
 
-                    VaultConsensusSeal(
-                        state: .from(
-                            blocked: session.inspected.blocked,
-                            warnings: session.inspected.warnings,
-                            signed: true,
-                            signatures: session.signedSummaries
-                        ),
-                        compact: true
-                    )
+                    if outcome.kind != .ink {
+                        VaultConsensusSeal(
+                            state: .from(
+                                blocked: session.inspected.blocked,
+                                warnings: session.inspected.warnings,
+                                signed: true,
+                                signatures: session.signedSummaries
+                            ),
+                            compact: true
+                        )
+                    }
 
                     Spacer(minLength: 8)
 
@@ -104,10 +112,10 @@ public struct PostSignActionBar: View {
             .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.green.opacity(0.12))
+                    .fill(tint.opacity(0.12))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.green.opacity(0.45), lineWidth: 1)
+                            .strokeBorder(tint.opacity(0.45), lineWidth: 1)
                     )
             )
             .padding(.horizontal, 12)
@@ -127,6 +135,14 @@ public struct PostSignActionBar: View {
             } message: {
                 Text("macOS could not open an email draft automatically. Reveal \(signedURL.lastPathComponent) in Finder to attach it manually.")
             }
+        }
+    }
+
+    private func icon(for kind: SignedOutcome.Kind) -> String {
+        switch kind {
+        case .verified: return "checkmark.seal.fill"
+        case .needsCheck: return "exclamationmark.triangle.fill"
+        case .ink: return "pencil.and.scribble"
         }
     }
 
@@ -165,7 +181,7 @@ public struct PostSignActionBar: View {
         }
         let stem = url.deletingPathExtension().lastPathComponent
         service.subject = "Signed Form: \(stem)"
-        let messageBody = "Attached is the CAC-signed PDF (\(url.lastPathComponent)). Please review before sending."
+        let messageBody = session.signedOutcome.emailBody(fileName: url.lastPathComponent)
         service.perform(withItems: [messageBody, url])
     }
 }

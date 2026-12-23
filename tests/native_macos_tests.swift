@@ -687,6 +687,32 @@ private func testSignatureSlotSanitization() {
           "Must preserve deterministic other_party boundary")
 }
 
+private func testSignedOutcomeSaysWhatWasDone() {
+    func sig(_ field: String, _ signer: String, ok: Bool = true) -> SignatureSummary {
+        SignatureSummary(field: field, signer: signer, when: "14 Oct 2026 09:30", ok: ok, detail: "")
+    }
+    let applicant = sig("Applicant", "DOE.JANE.Q.1234567890")
+    let advisor = sig("Advisor", "ROE.RICHARD.A.1000000002")
+
+    // Counter-signing: name the signature added now, not the applicant's earlier one.
+    let countersigned = SignedOutcome(mode: .cac, signatures: [applicant, advisor], signedBefore: ["Applicant"])
+    check(countersigned.kind == .verified && countersigned.signer == advisor.signer,
+          "Counter-signed form must name the new signer, got \(String(describing: countersigned.signer))")
+    check(countersigned.emailBody(fileName: "a.pdf").contains("CAC-signed PDF"), "CAC email draft must say CAC-signed")
+
+    // Ink is a picture: never verified, never CAC-signed, even over a form the applicant CAC-signed.
+    for existing in [[], [applicant]] {
+        let ink = SignedOutcome(mode: .ink, signatures: existing, signedBefore: ["Applicant"])
+        check(ink.kind == .ink && ink.signer == nil, "Ink must not borrow a digital signer's name")
+        check(!ink.headline.contains("Verified"), "Ink must not be called verified")
+        check(!ink.emailBody(fileName: "a.pdf").contains("CAC-signed"), "Ink email draft must not say CAC-signed")
+    }
+
+    let broken = SignedOutcome(mode: .cac, signatures: [applicant, sig("Advisor", "ROE", ok: false)], signedBefore: ["Applicant"])
+    check(broken.kind == .needsCheck, "A signature that does not check out must not read as verified")
+    check(SignedOutcome(mode: .cac, signatures: [], signedBefore: []).kind == .needsCheck, "No signatures found is not verified")
+}
+
 private func testDisplayBoxRubberBandAndResize() {
     let page = CGSize(width: 612, height: 792)
 
@@ -778,6 +804,7 @@ struct NativeMacOSTests {
         try await testAdvisoryFillController()
         testSignatureSlotSanitization()
         testDisplayBoxRubberBandAndResize()
+        testSignedOutcomeSaysWhatWasDone()
         try testServicesProvider()
         try await testDesktopBridge()
         try testMakeIcon(worktreeRoot: worktreeRoot)
