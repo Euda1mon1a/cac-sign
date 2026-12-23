@@ -308,7 +308,11 @@ public final class WorkspaceViewModel: ObservableObject {
         do {
             let collected = try FileIntake.collectSupportedFiles(from: urls)
             guard !collected.isEmpty else { return }
-            let docs = try await DesktopBridge.shared.inspect(paths: collected.map(\.path))
+            let batch = try await DesktopBridge.shared.inspectBatch(paths: collected.map(\.path))
+            let docs = batch.documents
+            if let failed = batch.failed, !failed.isEmpty {
+                bannerError = FileFailure.summary("opened", done: docs.count, of: collected.count, failures: failed)
+            }
             var firstNewID: UUID?
             var multiSigIDs: [UUID] = []
             for doc in docs {
@@ -921,6 +925,7 @@ public final class WorkspaceViewModel: ObservableObject {
 
         var signedCount = 0
         var skippedForAck = 0
+        var failures: [FileFailure] = []
 
         for sessionID in candidateIDs {
             guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { continue }
@@ -955,7 +960,10 @@ public final class WorkspaceViewModel: ObservableObject {
                     box: boxArg,
                     opensc: openscEnabled
                 )
-                guard prep.ready, let jobID = prep.job_id else { continue }
+                guard prep.ready, let jobID = prep.job_id else {
+                    failures.append(FileFailure(file: doc.inspected.file, error: prep.text ?? "it could not be prepared"))
+                    continue
+                }
                 if prep.needs_ack == true || !(prep.warnings ?? []).isEmpty {
                     skippedForAck += 1
                     await DesktopBridge.shared.discard(jobID: jobID)
@@ -988,6 +996,8 @@ public final class WorkspaceViewModel: ObservableObject {
                     }
                     sessions[idx].signedSummaries = res.signatures ?? []
                     sessions[idx].lastStatusText = res.text
+                } else {
+                    failures.append(FileFailure(file: doc.inspected.file, error: res.text))
                 }
             } catch {
                 bannerError = "Batch signing stopped: \(error.localizedDescription)"
@@ -997,6 +1007,11 @@ public final class WorkspaceViewModel: ObservableObject {
 
         if let led = try? await DesktopBridge.shared.listLedger(limit: 100) {
             ledger = led
+        }
+        if !failures.isEmpty {
+            let note = FileFailure.summary("signed", done: signedCount, of: candidateIDs.count, failures: failures)
+                + (skippedForAck > 0 ? " \(skippedForAck) skipped for manual warning review." : "")
+            bannerError = [bannerError, note].compactMap { $0 }.joined(separator: " ")
         }
         if bannerError == nil {
             if signedCount > 0 { consensusBurstKey = UUID() }

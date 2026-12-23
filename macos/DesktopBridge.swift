@@ -368,8 +368,12 @@ public actor DesktopBridge {
     }
 
     public func inspect(paths: [String]) async throws -> [InspectedDocument] {
-        let resp: InspectBatchResponse = try await request(op: "inspect", params: ["paths": paths])
-        return resp.documents
+        try await inspectBatch(paths: paths).documents
+    }
+
+    /// Several files: the ones that opened, plus a reason for each one that did not.
+    public func inspectBatch(paths: [String]) async throws -> InspectBatchResponse {
+        try await request(op: "inspect", params: ["paths": paths])
     }
 
     public func fillCopy(

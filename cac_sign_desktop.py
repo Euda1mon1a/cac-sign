@@ -451,6 +451,23 @@ def _ensure_active_identity_synced() -> dict[str, str]:
 
 
 def _op_inspect(req: dict) -> dict:
+    """Inspect each file on its own, so one that can't be read doesn't keep the others from opening."""
+    paths = req.get("paths")
+    if not isinstance(paths, list) or len(paths) < 2:
+        return _inspect_paths(req)  # a single file raises its own error
+    docs, failed = [], []
+    for raw_path in paths:
+        path = os.path.abspath(str(raw_path))
+        try:
+            docs += _inspect_paths({"paths": [path]})["documents"]
+        except Exception as exc:
+            reason = ("it needs a password to open" if type(exc).__name__ == "PasswordError"
+                      else printable(str(exc).replace(f"{path}: ", "")) or type(exc).__name__)
+            failed.append({"file": os.path.basename(path), "error": reason})
+    return {"documents": docs, "failed": failed}
+
+
+def _inspect_paths(req: dict) -> dict:
     paths = req.get("paths")
     if not isinstance(paths, list) or not paths:
         raise ValueError("inspect requires a non-empty paths array.")

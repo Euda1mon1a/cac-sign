@@ -206,7 +206,7 @@ public struct MainWindowView: View {
             if let err = vm.bannerError {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.octagon.fill")
-                    Text(err).font(.caption.weight(.medium)).lineLimit(3)
+                    Text(err).font(.caption.weight(.medium)).lineLimit(3).help(err)
                     Spacer()
                     Button { vm.bannerError = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain)

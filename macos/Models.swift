@@ -245,8 +245,25 @@ public struct InspectedDocument: Codable, Equatable, Sendable {
     public let signed_before: [PriorSignNote]
 }
 
+/// One file a multi-file open or batch signing could not finish, and why.
+public struct FileFailure: Codable, Equatable, Sendable {
+    public let file: String
+    public let error: String
+    public init(file: String, error: String) { self.file = file; self.error = error }
+
+    /// "Opened 2 of 4. Not opened: a.pdf (it needs a password to open); b.pdf (…)."
+    public static func summary(_ verb: String, done: Int, of total: Int, failures: [FileFailure]) -> String {
+        let named = failures.map { f -> String in
+            let reason = f.error.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return "\(f.file) (\(reason.isEmpty ? "no reason given" : reason))"
+        }
+        return "\(verb.capitalized) \(done) of \(total). Not \(verb): \(named.joined(separator: "; "))."
+    }
+}
+
 public struct InspectBatchResponse: Codable, Equatable, Sendable {
     public let documents: [InspectedDocument]
+    public let failed: [FileFailure]?
 }
 
 // MARK: - Execution & Signing RPC Payloads

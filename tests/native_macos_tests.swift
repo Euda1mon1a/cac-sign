@@ -687,6 +687,15 @@ private func testSignatureSlotSanitization() {
           "Must preserve deterministic other_party boundary")
 }
 
+private func testFileFailureSummaryNamesEachFile() {
+    let text = FileFailure.summary("signed", done: 2, of: 4, failures: [
+        FileFailure(file: "a.pdf", error: "FAIL  a.pdf  -- changed\n      kept for inspection: a.FAILED.pdf"),
+        FileFailure(file: "b.pdf", error: "")
+    ])
+    check(text == "Signed 2 of 4. Not signed: a.pdf (FAIL a.pdf -- changed kept for inspection: a.FAILED.pdf); b.pdf (no reason given).",
+          "Failure summary must name every file, got \(text)")
+}
+
 private func testSignedOutcomeSaysWhatWasDone() {
     func sig(_ field: String, _ signer: String, ok: Bool = true) -> SignatureSummary {
         SignatureSummary(field: field, signer: signer, when: "14 Oct 2026 09:30", ok: ok, detail: "")
@@ -805,6 +814,7 @@ struct NativeMacOSTests {
         testSignatureSlotSanitization()
         testDisplayBoxRubberBandAndResize()
         testSignedOutcomeSaysWhatWasDone()
+        testFileFailureSummaryNamesEachFile()
         try testServicesProvider()
         try await testDesktopBridge()
         try testMakeIcon(worktreeRoot: worktreeRoot)
