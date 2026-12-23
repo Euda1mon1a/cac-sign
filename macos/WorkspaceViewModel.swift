@@ -203,6 +203,8 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var activeTool: CanvasTool = .select
     @Published public var zoomScale: CGFloat = 1.0
     @Published public var selectedFieldName: String?
+    @Published public private(set) var revealRequest: FieldReveal?
+    private var focusedRevealID: UUID?
     @Published public var inspectorBlanksOnly: Bool = false
     @Published public var showQueueSidebar: Bool = false
     @Published public var showInspector: Bool = false
@@ -544,6 +546,29 @@ public final class WorkspaceViewModel: ObservableObject {
             }
         }
         sessions[idx].advisoryFields.remove(fieldName)
+    }
+
+    public func revealField(_ fieldName: String, focus: Bool = false) {
+        selectedFieldName = fieldName
+        revealRequest = FieldReveal(name: fieldName, focus: focus)
+    }
+
+    public func goToNextBlankField() {
+        guard let doc = currentSession, !doc.isBlocked, doc.signedOutputURL == nil else { return }
+        guard let field = BlankFields.next(after: selectedFieldName, in: doc.inspected.fields, values: doc.values) else {
+            bannerInfo = "No blank fields left."
+            return
+        }
+        activeTool = .select
+        revealField(field.name, focus: true)
+    }
+
+    /// True once per request, so a field that scrolls back into view doesn't take the keyboard again.
+    public func takeFocus(for fieldName: String) -> Bool {
+        guard let request = revealRequest, request.focus, request.name == fieldName,
+              focusedRevealID != request.id else { return false }
+        focusedRevealID = request.id
+        return true
     }
 
     public func confirmAdvisoryField(_ fieldName: String) {

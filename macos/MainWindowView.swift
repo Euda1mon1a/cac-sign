@@ -153,6 +153,18 @@ public struct MainWindowView: View {
                     ) { vm.fillAllMatched() },
                     at: 1
                 )
+                items.insert(
+                    VaultPaletteItem(
+                        id: "next-blank",
+                        title: "Next Blank Field",
+                        subtitle: "Scroll to it and put the cursor there",
+                        category: "Form",
+                        systemImage: "arrow.down.to.line",
+                        shortcut: "⌘]",
+                        keywords: ["next", "blank", "empty", "required", "field"]
+                    ) { vm.goToNextBlankField() },
+                    at: 2
+                )
             }
             if !session.isBlocked && session.hasSignTarget {
                 items.insert(
@@ -1279,7 +1291,7 @@ private struct InspectorFieldRow: View {
                 .strokeBorder(isAdvisory ? Color.orange.opacity(0.6) : (isSelected ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.16)), lineWidth: 1)
         )
         .onTapGesture {
-            vm.selectedFieldName = field.name
+            vm.revealField(field.name)
         }
     }
 }
@@ -1496,6 +1508,10 @@ private struct PreSignReviewSheet: View {
                         .font(.caption)
                 }
 
+                if let session = vm.currentSession {
+                    BlankFieldsNotice(blanks: BlankFields.list(in: session.inspected.fields, values: session.values))
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Field Changes (\(prep.changes?.count ?? 0))")
                         .font(.caption.weight(.semibold))
@@ -1550,6 +1566,29 @@ private struct PreSignReviewSheet: View {
                 }
             }
             .padding(14)
+        }
+    }
+}
+
+/// Says what is still blank before signing. Information only: many forms leave fields for someone else.
+struct BlankFieldsNotice: View {
+    let blanks: [FormFieldModel]
+
+    var body: some View {
+        let required = blanks.filter(\.required)
+        if !blanks.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(
+                    "\(blanks.count) still blank" + (required.isEmpty ? "" : ", \(required.count) marked required"),
+                    systemImage: required.isEmpty ? "square.dashed" : "exclamationmark.triangle.fill"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(required.isEmpty ? Color.secondary : Color.orange)
+                ForEach(required) { field in
+                    Text("• \(field.displayLabel)" + (field.widgets.first.map { " (page \($0.page + 1))" } ?? ""))
+                        .font(.caption2)
+                }
+            }
         }
     }
 }

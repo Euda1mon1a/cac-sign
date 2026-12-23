@@ -687,6 +687,30 @@ private func testSignatureSlotSanitization() {
           "Must preserve deterministic other_party boundary")
 }
 
+private func testBlankFieldsInReadingOrder() {
+    func field(_ name: String, page: Int = 0, x: Double, y: Double, kind: String = "text",
+               required: Bool = false, readonly: Bool = false) -> FormFieldModel {
+        FormFieldModel(name: name, kind: kind, value: kind == "checkbox" ? .bool(false) : .text(""),
+                       widgets: [WidgetPlacement(page: page, box: [x, y, x + 0.2, y + 0.03])],
+                       readonly: readonly, required: required)
+    }
+    // Listed out of order; "Right" sits a hair higher than "Left" on the same printed row.
+    let fields = [
+        field("Page2", page: 1, x: 0.1, y: 0.1),
+        field("Right", x: 0.6, y: 0.300, required: true),
+        field("Left", x: 0.1, y: 0.302),
+        field("Optional box", x: 0.1, y: 0.5, kind: "checkbox"),
+        field("Required box", x: 0.1, y: 0.6, kind: "checkbox", required: true),
+        field("Office use", x: 0.1, y: 0.7, readonly: true)
+    ]
+    check(BlankFields.list(in: fields, values: [:]).map(\.name) == ["Left", "Right", "Required box", "Page2"],
+          "Blanks must be in reading order, without optional boxes or read-only fields")
+    let filled: [String: FormValue] = ["Left": .text("x"), "Page2": .text("x")]
+    check(BlankFields.next(after: "Left", in: fields, values: filled)?.name == "Right", "Next blank follows the current field")
+    check(BlankFields.next(after: "Page2", in: fields, values: filled)?.name == "Right", "Next blank must wrap to the top")
+    check(BlankFields.next(after: nil, in: [fields[2]], values: filled) == nil, "Nothing blank means no next field")
+}
+
 private func testFileFailureSummaryNamesEachFile() {
     let text = FileFailure.summary("signed", done: 2, of: 4, failures: [
         FileFailure(file: "a.pdf", error: "FAIL  a.pdf  -- changed\n      kept for inspection: a.FAILED.pdf"),
@@ -815,6 +839,7 @@ struct NativeMacOSTests {
         testDisplayBoxRubberBandAndResize()
         testSignedOutcomeSaysWhatWasDone()
         testFileFailureSummaryNamesEachFile()
+        testBlankFieldsInReadingOrder()
         try testServicesProvider()
         try await testDesktopBridge()
         try testMakeIcon(worktreeRoot: worktreeRoot)

@@ -174,9 +174,31 @@ public struct PDFPageCanvasView: View {
 
     public var body: some View {
         let pdfURL = URL(fileURLWithPath: session.inspected.pdf_path)
+        ScrollViewReader { scroller in
+            pageStack(pdfURL: pdfURL)
+                .onChange(of: vm.revealRequest) { _, request in
+                    guard let request,
+                          let widget = session.inspected.fields.first(where: { $0.name == request.name })?.widgets.first,
+                          widget.box.count == 4 else { return }
+                    // Same fraction of the page and of the visible area, so the field is always on screen.
+                    let spot = UnitPoint(x: (widget.box[0] + widget.box[2]) / 2, y: (widget.box[1] + widget.box[3]) / 2)
+                    withAnimation { scroller.scrollTo(CanvasPage.id(widget.page), anchor: spot) }
+                }
+        }
+    }
+
+    private struct CanvasPage: Identifiable {
+        let index: Int
+        let size: PageSizeModel
+        var id: String { Self.id(index) }
+        static func id(_ index: Int) -> String { "page-\(index)" }
+    }
+
+    private func pageStack(pdfURL: URL) -> some View {
         ScrollView([.vertical, .horizontal]) {
             LazyVStack(spacing: 24) {
-                ForEach(Array(session.inspected.pages.enumerated()), id: \.offset) { pageIndex, pageSizeModel in
+                ForEach(session.inspected.pages.enumerated().map { CanvasPage(index: $0.offset, size: $0.element) }) { page in
+                    let (pageIndex, pageSizeModel) = (page.index, page.size)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Page \(pageIndex + 1) of \(session.inspected.pages.count)")
@@ -757,6 +779,11 @@ private struct FieldWidgetOverlayView: View {
                 axis: field.multiline ? .vertical : .horizontal
             )
             .focused($isTextFocused)
+            .onChange(of: vm.revealRequest, initial: true) { _, _ in
+                if widgetIndex == 0 && vm.takeFocus(for: field.name) {
+                    DispatchQueue.main.async { isTextFocused = true }
+                }
+            }
             .textFieldStyle(.plain)
             .font(.system(size: fontSize))
             .foregroundStyle(Color.black)

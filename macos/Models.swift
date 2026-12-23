@@ -193,6 +193,41 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
     }
 }
 
+/// Fields still to fill in, in reading order. An unticked box is usually a real answer, so it
+/// counts as blank only when the form marks it required.
+public enum BlankFields {
+    public static func list(in fields: [FormFieldModel], values: [String: FormValue]) -> [FormFieldModel] {
+        inReadingOrder(fields).filter { isBlank($0, values) }
+    }
+
+    /// The first blank after `name`, wrapping to the top; nil when nothing is blank.
+    public static func next(after name: String?, in fields: [FormFieldModel], values: [String: FormValue]) -> FormFieldModel? {
+        let ordered = inReadingOrder(fields)
+        let start = ordered.firstIndex { $0.name == name }.map { $0 + 1 } ?? 0
+        return (ordered[start...] + ordered[..<start]).first { isBlank($0, values) }
+    }
+
+    private static func isBlank(_ field: FormFieldModel, _ values: [String: FormValue]) -> Bool {
+        field.isInteractiveInput && (field.kind != "checkbox" || field.required)
+            && (values[field.name] ?? field.value).isBlank(forKind: field.kind)
+    }
+
+    private static func inReadingOrder(_ fields: [FormFieldModel]) -> [FormFieldModel] {
+        func position(_ field: FormFieldModel) -> (Int, Int, Double) {
+            guard let widget = field.widgets.first, widget.box.count == 4 else { return (.max, 0, 0) }
+            return (widget.page, Int((widget.box[1] * 100).rounded()), widget.box[0]) // 1% of a page: one printed row
+        }
+        return fields.sorted { position($0) < position($1) }
+    }
+}
+
+/// Asks the page to scroll to a field, and to put the cursor in it when `focus` is set.
+public struct FieldReveal: Equatable, Sendable {
+    public let id = UUID()
+    public let name: String
+    public let focus: Bool
+}
+
 public struct MatchedProfileSummary: Codable, Equatable, Hashable, Sendable {
     public let id: String
     public let description: String

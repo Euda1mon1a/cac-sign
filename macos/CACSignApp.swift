@@ -188,6 +188,12 @@ public struct CACSignApp: App {
                 .keyboardShortcut("k", modifiers: [.command, .shift])
                 .disabled(vm.currentSession == nil || vm.isBusy || vm.isPrivacyLocked)
 
+                Button("Next Blank Field") {
+                    vm.goToNextBlankField()
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(vm.currentSession == nil || vm.isPrivacyLocked)
+
                 Button("Paste Patient from Clipboard (RAM Only)") {
                     vm.pastePatientFromClipboard()
                 }
