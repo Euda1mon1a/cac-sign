@@ -212,10 +212,15 @@ public enum BlankFields {
             && (values[field.name] ?? field.value).isBlank(forKind: field.kind)
     }
 
+    /// A damaged or hostile PDF can place a field anywhere, and Int() traps on a number it cannot hold.
+    private static func onPage(_ fraction: Double) -> Double {
+        fraction.isFinite ? min(max(fraction, 0), 1) : 0
+    }
+
     private static func inReadingOrder(_ fields: [FormFieldModel]) -> [FormFieldModel] {
         func position(_ field: FormFieldModel) -> (Int, Int, Double) {
             guard let widget = field.widgets.first, widget.box.count == 4 else { return (.max, 0, 0) }
-            return (widget.page, Int((widget.box[1] * 100).rounded()), widget.box[0]) // 1% of a page: one printed row
+            return (widget.page, Int((onPage(widget.box[1]) * 100).rounded()), onPage(widget.box[0])) // 1% of a page: one printed row
         }
         return fields.sorted { position($0) < position($1) }
     }

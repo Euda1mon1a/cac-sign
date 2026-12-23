@@ -709,6 +709,11 @@ private func testBlankFieldsInReadingOrder() {
     check(BlankFields.next(after: "Left", in: fields, values: filled)?.name == "Right", "Next blank follows the current field")
     check(BlankFields.next(after: "Page2", in: fields, values: filled)?.name == "Right", "Next blank must wrap to the top")
     check(BlankFields.next(after: nil, in: [fields[2]], values: filled) == nil, "Nothing blank means no next field")
+
+    // A damaged PDF can put a field anywhere. That must neither crash the app nor lose a field.
+    let wild = [1e30, -1e30, .infinity, -.infinity, .nan].enumerated().map { field("Wild\($0.offset)", x: $0.element, y: $0.element) }
+    check(Set(BlankFields.list(in: wild + fields, values: [:]).map(\.name))
+          == Set(wild.map(\.name) + ["Left", "Right", "Required box", "Page2"]), "Off-page fields must still be listed")
 }
 
 private func testFileFailureSummaryNamesEachFile() {
