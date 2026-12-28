@@ -134,15 +134,18 @@ public struct DocumentSession: Identifiable, Equatable {
         return unsignedSignatureFields.filter { !doneNames.contains($0.name) }.count
     }
 
-    public var isReadyForBatchWithoutAck: Bool {
-        !isBlocked &&
-        hasSignTarget &&
-        unresolvedChoiceGroups.isEmpty &&
-        signedOutputURL == nil &&
-        inspected.warnings.isEmpty &&
-        inspected.signed_before.isEmpty &&
-        advisoryFields.isEmpty
+    /// Why batch signing leaves this file out, or nil when it can go in. Warnings don't: the batch
+    /// review lists them before anything is signed.
+    public var batchExclusion: String? {
+        if isBlocked { return "blocked" }
+        if !unresolvedChoiceGroups.isEmpty { return "a choice is still open" }
+        if !hasSignTarget { return "no signature box picked" }
+        if !advisoryFields.isEmpty { return "suggested values to check" }
+        if !inspected.signed_before.isEmpty { return "you already signed this file" }
+        return nil
     }
+
+    public var canBatchSign: Bool { signedOutputURL == nil && batchExclusion == nil }
 
     public var signatureFields: [FormFieldModel] {
         inspected.fields.filter { $0.kind == "signature" }
@@ -233,6 +236,7 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var showPatientPasteSheet: Bool = false
     @Published public var patientPasteDraft: String = ""
     @Published public var showWarningsSheet: Bool = false
+    @Published public var showBatchReviewSheet: Bool = false
 
     @Published public var quickSignPlan: QuickSignResult?
     @Published public var quickSignPendingPaths: [String] = []
@@ -271,8 +275,14 @@ public final class WorkspaceViewModel: ObservableObject {
         return result
     }
 
-    public var batchReadyCount: Int {
-        sessions.filter(\.isReadyForBatchWithoutAck).count
+    public var batchCandidates: [DocumentSession] { sessions.filter(\.canBatchSign) }
+
+    /// "Left out: a.pdf (no signature box picked)", or nil when every unsigned file is in the batch.
+    public var batchLeftOutNote: String? {
+        let out = sessions.filter { $0.signedOutputURL == nil }.compactMap { doc in
+            doc.batchExclusion.map { "\(doc.inspected.file) (\($0))" }
+        }
+        return out.isEmpty ? nil : "Left out: " + out.joined(separator: "; ")
     }
 
     public var canUndo: Bool {
@@ -945,8 +955,19 @@ public final class WorkspaceViewModel: ObservableObject {
         }
     }
 
-    public func batchSignReady() async {
-        let candidateIDs = sessions.filter(\.isReadyForBatchWithoutAck).map(\.id)
+    /// The batch button: files with warnings get one review listing all of them first.
+    public func startBatchSign() async {
+        if batchCandidates.contains(where: { !$0.inspected.warnings.isEmpty }) {
+            showBatchReviewSheet = true
+        } else {
+            await batchSign(seenWarnings: [:])
+        }
+    }
+
+    /// `seenWarnings`: per file, the warnings the signer was shown and accepted. A file that turns out to
+    /// need more than that when it is staged is skipped, not signed.
+    public func batchSign(seenWarnings: [UUID: [String]]) async {
+        let candidateIDs = batchCandidates.map(\.id)
         guard !candidateIDs.isEmpty else { return }
 
         bannerError = nil
@@ -955,7 +976,7 @@ public final class WorkspaceViewModel: ObservableObject {
         defer { isBusy = false; busyMessage = nil }
 
         var signedCount = 0
-        var skippedForAck = 0
+        var needsOwnReview: [String] = []
         var failures: [FileFailure] = []
         var unverified: [String] = []
 
@@ -996,8 +1017,8 @@ public final class WorkspaceViewModel: ObservableObject {
                     failures.append(FileFailure(file: doc.inspected.file, error: prep.text ?? "it could not be prepared"))
                     continue
                 }
-                if prep.needs_ack == true || !(prep.warnings ?? []).isEmpty {
-                    skippedForAck += 1
+                guard prep.isCovered(bySeenWarnings: seenWarnings[sessionID] ?? []) else {
+                    needsOwnReview.append(doc.inspected.file)
                     await DesktopBridge.shared.discard(jobID: jobID)
                     continue
                 }
@@ -1005,7 +1026,7 @@ public final class WorkspaceViewModel: ObservableObject {
                 let pinArg = (openscEnabled && !openscPIN.isEmpty) ? openscPIN : nil
                 let res = try await DesktopBridge.shared.commit(
                     jobID: jobID,
-                    ack: false,
+                    ack: prep.needs_ack ?? false,
                     reason: doc.inspected.reason,
                     opensc: openscEnabled,
                     pin: pinArg
@@ -1049,13 +1070,14 @@ public final class WorkspaceViewModel: ObservableObject {
         if !unverified.isEmpty {
             bannerError = [bannerError, FileFailure.unverified(unverified)].compactMap { $0 }.joined(separator: " ")
         }
-        if let err = bannerError, skippedForAck > 0 {
-            bannerError = err + " \(skippedForAck) skipped for manual warning review."
+        if !needsOwnReview.isEmpty {
+            let note = "Signed \(signedCount) of \(candidateIDs.count). Open and sign on its own, it has edits to confirm: "
+                + needsOwnReview.joined(separator: ", ") + "."
+            bannerError = [bannerError, note].compactMap { $0 }.joined(separator: " ")
         }
         if bannerError == nil {
             if signedCount > 0 { consensusBurstKey = UUID() }
-            let note = skippedForAck > 0 ? " (\(skippedForAck) skipped for manual warning review)" : ""
-            bannerInfo = "Batch signed \(signedCount) document\(signedCount == 1 ? "" : "s")\(note)."
+            bannerInfo = "Batch signed \(signedCount) document\(signedCount == 1 ? "" : "s")."
         }
     }
 

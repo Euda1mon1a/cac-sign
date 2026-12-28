@@ -783,6 +783,25 @@ private func testNoNewSignatureIsNotVerified() {
     check(FileFailure.unverified(["a.pdf", "b.pdf"]).hasPrefix("Signed, not verified: a.pdf, b.pdf."), "A batch must name unverified files")
 }
 
+private func testBatchSignsOnlyWhatWasShown() throws {
+    func covered(_ warnings: [String], flags: [String]? = nil, needsAck: Bool, seen: [String]) throws -> Bool {
+        var obj: [String: Any] = ["ready": true, "warnings": warnings, "needs_ack": needsAck]
+        if let flags { obj["changes"] = [["name": "Title", "from": "A", "to": "B", "flags": flags]] }
+        return try JSONDecoder().decode(PrepareResult.self, from: JSONSerialization.data(withJSONObject: obj))
+            .isCovered(bySeenWarnings: seen)
+    }
+    let clean = try covered([], needsAck: false, seen: [])
+    let filled = try covered([], flags: [], needsAck: false, seen: [])
+    let shown = try covered(["w1"], needsAck: true, seen: ["w1", "w2"])
+    check(clean && filled && shown, "Clean files, ordinary fills and shown warnings can be batch signed")
+    let unseen = try covered(["w1"], needsAck: true, seen: [])
+    let new = try covered(["w1", "new"], needsAck: true, seen: ["w1"])
+    check(!unseen && !new, "A warning the signer was not shown must not be signed")
+    let flagged = try covered(["w1"], flags: ["replaces a value"], needsAck: true, seen: ["w1"])
+    let unexplained = try covered([], needsAck: true, seen: [])
+    check(!flagged && !unexplained, "A flagged edit needs its own review")
+}
+
 private func testDisplayBoxRubberBandAndResize() {
     let page = CGSize(width: 612, height: 792)
 
@@ -877,6 +896,7 @@ struct NativeMacOSTests {
         testSignedOutcomeSaysWhatWasDone()
         testInkOverFailedSignatureSaysSo()
         testNoNewSignatureIsNotVerified()
+        try testBatchSignsOnlyWhatWasShown()
         testFileFailureSummaryNamesEachFile()
         testBlankFieldsInReadingOrder()
         try testServicesProvider()

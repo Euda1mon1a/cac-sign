@@ -145,6 +145,11 @@ def find_field(fields, name):
     raise LookupError(f'no field named "{name}"' + (" (ambiguous)" if hits else ""))
 
 
+def already_says(old, new):
+    """The box already holds this text, give or take case and spacing: "X" on the form, "x" in the profile."""
+    return bool(old) and " ".join(str(old).split()).casefold() == " ".join(str(new).split()).casefold()
+
+
 def locked_fields(root, fields):
     """Fields the existing signatures forbid changing: (set of names, 'all' flag, reason or None)."""
     locked, lock_all, no_changes = set(), False, None
@@ -535,7 +540,11 @@ def make_plan(path, args, profiles, identity):
                 plan.skip = f'"{fld.name}" is locked by an existing signature' + (f" ({no_changes})" if no_changes else "")
                 return plan
             # expand ${...} only now, so identity keys are needed only for boxes actually filled
-            plan.fills.append((fld.name, expand(value, identity) if from_profile else value, old))
+            new = expand(value, identity) if from_profile else value
+            if from_profile and fld.kind == "text" and already_says(old, new):
+                plan.notes.append(f'kept {fld.name} = "{old}"')
+                continue
+            plan.fills.append((fld.name, new, old))
 
         if args.no_sign:
             return plan

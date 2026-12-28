@@ -360,6 +360,14 @@ public struct PrepareResult: Codable, Equatable, Sendable {
     public let signed_before: [PriorSignNote]?
     public let needs_ack: Bool?
     public let text: String?
+
+    /// True when the warnings already shown to the signer are all this file needs acknowledged. A new
+    /// warning, or an edit flagged for its own review, is not covered.
+    public func isCovered(bySeenWarnings seen: [String]) -> Bool {
+        guard (changes ?? []).allSatisfy({ $0.flags.isEmpty }) else { return false }
+        let own = warnings ?? []
+        return own.isEmpty ? needs_ack != true : Set(own).isSubset(of: Set(seen))
+    }
 }
 
 public struct SignatureSlotSuggestion: Equatable, Hashable, Sendable {

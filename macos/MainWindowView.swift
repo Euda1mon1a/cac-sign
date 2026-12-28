@@ -326,6 +326,9 @@ public struct MainWindowView: View {
                 QuickSignConfirmSheet(vm: vm, plan: plan)
             }
         }
+        .sheet(isPresented: $vm.showBatchReviewSheet) {
+            BatchReviewSheet(vm: vm)
+        }
         .sheet(isPresented: $vm.showWarningsSheet) {
             if let session = vm.currentSession {
                 DocumentWarningsDetailSheet(session: session)
@@ -759,17 +762,24 @@ private struct QueueSidebarView: View {
                             .textFieldStyle(.roundedBorder)
                             .controlSize(.small)
                     }
-                    let readyN = vm.batchReadyCount
+                    let readyN = vm.batchCandidates.count
                     Button {
-                        Task { await vm.batchSignReady() }
+                        Task { await vm.startBatchSign() }
                     } label: {
-                        Label("Batch Sign Ready (\(readyN))", systemImage: "checkmark.seal.fill")
+                        Label("Batch Sign (\(readyN))", systemImage: "checkmark.seal.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(readyN == 0 || vm.isBusy)
-                    .help("Sequentially signs queue items with no unresolved choices or warnings; stops immediately on cancel or PIN error.")
+                    .help("Signs these files one after another. Warnings are listed first. Stops on cancel or a PIN error.")
+                    if let note = vm.batchLeftOutNote {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(10)
             }
@@ -1295,6 +1305,58 @@ private struct InspectorFieldRow: View {
 }
 
 // MARK: - Pre-Sign Review & Confirm Sheet
+
+/// One look at every file's warnings before the batch signs them. The button is the acknowledgement.
+private struct BatchReviewSheet: View {
+    @ObservedObject var vm: WorkspaceViewModel
+
+    var body: some View {
+        let docs = vm.batchCandidates
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sign \(docs.count) files?")
+                .font(.title3.weight(.semibold))
+            Text("Some have warnings. Signing accepts the ones listed here. macOS may ask for your PIN for each file.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(docs) { doc in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(doc.inspected.file)
+                                .font(.callout.weight(.semibold))
+                            if doc.inspected.warnings.isEmpty {
+                                Text("No warnings").font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(doc.inspected.warnings, id: \.self) { warning in
+                                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxHeight: 340)
+            HStack {
+                Spacer()
+                Button("Cancel") { vm.showBatchReviewSheet = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Sign \(docs.count) with CAC") {
+                    let seen = Dictionary(uniqueKeysWithValues: docs.map { ($0.id, $0.inspected.warnings) })
+                    vm.showBatchReviewSheet = false
+                    Task { await vm.batchSign(seenWarnings: seen) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(docs.isEmpty || vm.isBusy)
+            }
+        }
+        .padding(18)
+        .frame(width: 540)
+    }
+}
 
 /// Tooltip that still shows when the button is greyed out: macOS shows no tooltip on a
 /// disabled control, so while blocked a clear hit-testable overlay carries the reason.

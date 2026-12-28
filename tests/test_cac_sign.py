@@ -2046,3 +2046,19 @@ def test_values_changed_after_an_earlier_signature_are_named(tmp_path, blank_for
     run(changed, "--field", "Signature", "--dry-run", "--p12", certs["supervisor"], "--p12-pass", "test")
     shown = capsys.readouterr().out
     assert "WARNING: Changed after APPLICANT.TEST signed" in shown and "NOTE: Filled in after APPLICANT.TEST" in shown
+
+
+def test_profile_does_not_rewrite_an_answer_that_only_differs_in_case(tmp_path, blank_form, certs, capsys):
+    """The applicant typed "X", the profile fills "x": that is not an edit, and must not need a review."""
+    filled, signed = tmp_path / "filled.pdf", tmp_path / "signed.pdf"
+    assert run(blank_form, "--set", "Name=X", "--set", "Phone=Y", "--no-sign", "-o", filled) == 0
+    pyhanko_sign(filled, signed, "Applicant Signature", certs["applicant"])
+    prof = {"id": "t", "description": "t", "match_fields": ["Name", "Phone"], "sign_field": "Signature",
+            "fill": {"Name": "x", "Phone": "z"}}
+    m = cac_sign_editor.form_model(str(signed), profiles=[prof], identity={})
+    proposed = {f["name"]: f["proposed"] for f in m["fields"] if "proposed" in f}
+    assert proposed == {"Phone": "z"}  # a real difference is still proposed, and flagged when staged
+    args = cac_sign.argparse.Namespace(out=None, suffix="_signed", no_sign=False, force=False, profile=None,
+                                       no_profile_fill=False, set=None, place=None, field=None, reason=None)
+    plan = cac_sign.make_plan(str(signed), args, [prof], {})
+    assert [f[0] for f in plan.fills] == ["Phone"] and 'kept Name = "X"' in plan.notes

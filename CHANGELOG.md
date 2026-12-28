@@ -30,6 +30,12 @@
 - **Changes after an earlier signature are named:** the review and the CLI plan now
   say which values were replaced after someone signed, with the old and new value
   (a warning to acknowledge), and which blank boxes were filled in since (a note).
+- **Batch signing includes files with warnings:** `CACSign.app` lists every file's
+  warnings in one review, then signs them all. Before, such files were left out
+  without a word. The queue now says which files are left out, and why.
+- **No edit where nothing changes:** a profile no longer rewrites an answer that differs
+  only in case or spacing ("X" and "x"). That counted as replacing the applicant's
+  value, asked for a review, and kept the form out of batch signing.
 - **Fewer false refusals:** a leftover mark deleting an object the file never had,
   which Acrobat can write when it saves, is now a warning instead of "PDF readers do
   not agree". Marks for objects that existed, are reused or are referred to are

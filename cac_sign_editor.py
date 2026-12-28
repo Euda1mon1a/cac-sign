@@ -247,6 +247,8 @@ def _form_model(path, profiles, identity, disagree):
             except SystemExit as e:
                 notes.append(str(e))
                 continue
+            if fld.kind == "text" and cac_sign.already_says(fld.value, val):
+                continue  # rewriting "X" as "x" would only look like an edit to someone else's answer
             proposals[fld.name] = (val.strip().lower() in cac_sign.TRUTHY) if fld.kind == "checkbox" else val
 
         out = []
