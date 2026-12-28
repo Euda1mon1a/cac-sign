@@ -411,7 +411,11 @@ private func testAdvisoryFillController() async throws {
         eligibleFields: eligible
     )
     check(sanitized.count == 1, "Only valid eligible text field should survive sanitization")
-    check(sanitized[0].suggestedText.count <= 24, "maxlen must be respected")
+    check(sanitized[0].suggestedText == "Acute ankle sprain, right lateral ligament", "a long suggestion must not be cut")
+    check(textField.overLimitNote(for: .text(sanitized[0].suggestedText)) == "42 characters, but this box holds 24. Shorten it.",
+          "a suggestion longer than its box must be flagged")
+    check(textField.overLimitNote(for: .text(String(repeating: "x", count: 24))) == nil, "an answer that just fits is fine")
+    check(makeField(name: "Free", label: "Free", kind: "text").overLimitNote(for: .text("any length")) == nil, "no limit, no note")
 
     let placeholdersFiltered = AdvisoryFillController.sanitizeCandidates(
         [

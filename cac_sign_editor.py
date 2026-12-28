@@ -356,6 +356,9 @@ def _sets(model, values):
         f = kinds.get(name)
         if f is None or not f["editable"] or f["kind"] == "signature" or f["readonly"] or f["locked"]:
             return None, f'"{name}" is not a field this page can fill.'
+        too_long = cac_sign.over_limit(f.get("label") or name, f["kind"], f.get("maxlen"), value)
+        if too_long:
+            return None, too_long
         argv += ["--set", f"{name}={_cli_value(f['kind'], value)}"]
     return argv, None
 

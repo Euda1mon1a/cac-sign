@@ -195,6 +195,16 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
 
 /// Fields still to fill in, in reading order. An unticked box is usually a real answer, so it
 /// counts as blank only when the form marks it required.
+extension FormFieldModel {
+    /// Why `value` won't go in this text box, or nil. Typing past the limit is allowed and flagged, never cut:
+    /// the worker refuses the same values (`over_limit`), and counts characters the same way.
+    public func overLimitNote(for value: FormValue) -> String? {
+        guard kind == "text", let maxlen, maxlen > 0 else { return nil }
+        let count = value.stringValue.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars.count
+        return count > maxlen ? "\(count) characters, but this box holds \(maxlen). Shorten it." : nil
+    }
+}
+
 public enum BlankFields {
     public static func list(in fields: [FormFieldModel], values: [String: FormValue]) -> [FormFieldModel] {
         inReadingOrder(fields).filter { isBlank($0, values) }

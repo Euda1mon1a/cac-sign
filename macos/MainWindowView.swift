@@ -1266,6 +1266,12 @@ private struct InspectorFieldRow: View {
                 .controlSize(.small)
                 .font(.caption)
                 .disabled(!interactive)
+                if session.isValueChanged(for: field), let note = field.overLimitNote(for: curVal) {
+                    Label(note, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if !suggestions.isEmpty {

@@ -245,15 +245,19 @@ are kept when you update.
 - **The applicant has not signed yet**, when the profile requires it.
 - **The document is certified "no changes allowed"**, or the field is locked by a
   signature.
+- **An answer is longer than its box holds.** Nothing is cut to fit: a box drawn one
+  cell per character would show only part of what the file keeps. Shorten the answer.
 - **The field is read-only**, or **the output already exists.**
 
 In Terminal, `--force` overrides the first three (after you have checked the file in
-Acrobat) and the last two. The applicant check, locked fields and certified
-documents can never be forced. The Finder actions never force anything.
+Acrobat) and the last two. The applicant check, locked fields, certified documents
+and answers that don't fit can never be forced. The Finder actions never force anything.
 
 Some files are signable but may look different elsewhere: Acrobat scripts that can
-reformat values, a form that asks viewers to redraw its fields, or page areas outside
-what viewers show. The plan says so in a `WARNING:` line, and the review page won't
+reformat values, a form that asks viewers to redraw its fields, page areas outside
+what viewers show, or words hidden under a box, picture or stamp (quoted, with long ID
+numbers cut to the last four). A cover with a pattern can still get past that last check.
+The plan says so in a `WARNING:` line, and the review page won't
 sign until you tick that you've read the warning.
 
 After writing, it checks that every signature is intact, that the new signature

@@ -146,6 +146,7 @@ public struct DocumentSession: Identifiable, Equatable {
         if !unresolvedChoiceGroups.isEmpty { return "a choice is still open" }
         if !hasSignTarget { return "no signature box picked" }
         if !advisoryFields.isEmpty { return "suggested values to check" }
+        if firstOverLimitField != nil { return "an answer is too long for its box" }
         if !inspected.signed_before.isEmpty { return "you already signed this file" }
         return nil
     }
@@ -191,6 +192,14 @@ public struct DocumentSession: Identifiable, Equatable {
             }
         }
         return out
+    }
+
+    /// The first box in the form whose new answer is longer than it holds.
+    public var firstOverLimitField: FormFieldModel? {
+        let changed = changedValues
+        return inspected.fields.first { field in
+            changed[field.name].flatMap { field.overLimitNote(for: $0) } != nil
+        }
     }
 
     public var blankInteractiveCount: Int {
@@ -799,6 +808,12 @@ public final class WorkspaceViewModel: ObservableObject {
         guard let doc = currentSession else { return }
         if let blocked = doc.inspected.blocked {
             bannerError = blocked
+            return
+        }
+        if let field = doc.firstOverLimitField, let note = field.overLimitNote(for: doc.currentValue(for: field)) {
+            bannerError = "\(field.displayLabel): \(note)"
+            activeTool = .select
+            revealField(field.name, focus: true)
             return
         }
         let mode: String

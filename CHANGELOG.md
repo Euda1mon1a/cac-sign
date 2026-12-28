@@ -41,6 +41,12 @@
   screen, so a batch of four looked like one.
 - **The page on screen is the signed copy:** after signing, the original was still drawn, without the
   signature or the filled boxes. A page that can't be drawn now says so.
+- **Words hidden under something are a warning:** a black or white box, a picture or a stamp can cover
+  words that stay in the file. The review and the CLI plan now quote them, with SSN- and DoD-ID-length
+  numbers cut to the last four.
+- **Answers longer than their box are refused, never cut:** in a box drawn one cell per character, a
+  nine-digit answer in five cells showed five digits while the file kept all nine. The app now turns the
+  box red and says how many characters it holds; the CLI and agent tools refuse, even with `--force`.
 - **No flag where nothing changes:** a profile filling "x" over an applicant's "X" no longer
   counts as replacing their answer. That asked for a review and kept the form out of batch
   signing. The box is still filled and redrawn.

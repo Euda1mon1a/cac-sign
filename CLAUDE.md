@@ -319,7 +319,8 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     with the signature box masked. A mismatch leaves `.FAILED.pdf`;
   - `viewer_warnings` (in `pdf_readers.py`) flags what is signable but may look
     different elsewhere: NeedAppearances, JavaScript or AA actions, page areas
-    outside the CropBox, form fields on no page, comment text, and layers (readers
+    outside the CropBox, form fields on no page, comment text, words hidden under something
+    drawn on the page, and layers (readers
     can switch a layer off and reveal what it covered). They are not refusals, because real forms carry them, but the
     signer must have seen them: `prepare` sets `needs_ack` for them as for flagged
     changes, and `make_plan` adds them to the CLI and quick Quick Action plan as
@@ -334,6 +335,18 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     file whose staged warnings go beyond what was shown, or that has a flagged edit.
     `expect_sha256` makes `prepare` refuse a file whose bytes changed since it was
     opened, because no per-file review follows;
+  - Hidden words (`_covered_words`): a word is a suspect when the middle band of its letters is one flat
+    colour in the review's render. It counts only if the same page with every shape, picture and shading
+    removed (`_words_only`) does draw it there, in a colour that would show, or on anything but near-white
+    (black words under a black box). That second step is what keeps it quiet: e-signing tags in white on
+    paper, a scan's invisible text layer and 1 pt form-software tags never count. Measured Dec 2026 on
+    912 real PDFs: 1 of 263 forms flagged (leftover words under solid panels, a true hit) and 14 of 649
+    others; the 178 attack PDFs keep their verdicts. It adds about a third to the readers check. A patterned
+    cover is not one flat colour and is missed;
+  - Over-long answers (`cac_sign.over_limit`): `_sets`, `make_plan` and `set_field` all refuse them, and
+    `--force` does not help. A comb box draws only the first /MaxLen characters while /V keeps them all, and
+    the visual diff cannot see it, because the reviewed copy is cut the same way. The Mac app lets you type
+    past the limit and flags it (`overLimitNote`), so nothing is lost in a paste;
   - After signing, the app draws the signed file (`displayedPDFURL`) without the field overlays, which
     describe the original and would cover its values. `SignedBatch` is what the bar says after a batch;
     it shows only over a file that batch signed, since a green bar over any other would read as signed;

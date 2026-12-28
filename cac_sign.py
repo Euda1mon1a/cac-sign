@@ -259,6 +259,17 @@ def _on_states(widget):
 
 
 # ---------- filling ----------
+def over_limit(label, field_kind, maxlen, value):
+    """Why `value` can't go in a text box limited to `maxlen` characters, or None.
+
+    Never cut it to fit: a box drawn one cell per character shows only the first `maxlen`, while the file
+    keeps them all, so the signer would sign characters nobody can see."""
+    count = len(str(value).replace("\r\n", "\n"))
+    if field_kind != "text" or not maxlen or maxlen < 0 or count <= maxlen:
+        return None
+    return f'"{label}" holds {maxlen} character{"" if maxlen == 1 else "s"}, and the answer has {count}. Shorten it.'
+
+
 def _touch(writer, ref):
     from pyhanko.pdf_utils import generic
     if isinstance(ref, generic.IndirectObject):
@@ -272,6 +283,9 @@ def set_field(writer, acroform, field, value, cache):
     from pyhanko.pdf_utils import generic
     kind = field.kind
     if kind in ("text", "choice"):
+        too_long = over_limit(field.name, kind, int(field.inh.get("/MaxLen", 0) or 0), value)
+        if too_long:  # make_plan refuses first; no other caller may write past the limit either
+            raise ValueError(too_long)
         field.obj["/V"] = generic.TextStringObject(value)
         _touch(writer, field.ref)
         for wref in field.widgets:
@@ -535,7 +549,12 @@ def make_plan(path, args, profiles, identity):
                 plan.skip = f'"{fld.name}" is locked by an existing signature' + (f" ({no_changes})" if no_changes else "")
                 return plan
             # expand ${...} only now, so identity keys are needed only for boxes actually filled
-            plan.fills.append((fld.name, expand(value, identity) if from_profile else value, old))
+            new = expand(value, identity) if from_profile else value
+            too_long = over_limit(fld.name, fld.kind, int(fld.inh.get("/MaxLen", 0) or 0), new)
+            if too_long:  # never forceable: the page could not show all of it
+                plan.skip = too_long
+                return plan
+            plan.fills.append((fld.name, new, old))
 
         if args.no_sign:
             return plan

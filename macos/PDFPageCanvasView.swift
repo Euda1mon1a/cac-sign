@@ -820,6 +820,7 @@ private struct FieldWidgetOverlayView: View {
                 RoundedRectangle(cornerRadius: 2.5)
                     .strokeBorder(borderColor, lineWidth: (isSelected || isAdvisory) ? 1.8 : 1)
             )
+            .help(isChanged ? (overLimitNote ?? field.displayLabel) : field.displayLabel)
         } else if interactive {
             Button {
                 vm.selectedFieldName = field.name
@@ -854,7 +855,10 @@ private struct FieldWidgetOverlayView: View {
         }
     }
 
+    private var overLimitNote: String? { field.overLimitNote(for: currentVal) }
+
     private var borderColor: Color {
+        if isChanged && overLimitNote != nil { return .red }
         if isAdvisory { return .orange }
         if isSelected { return .accentColor }
         if isChanged { return .green }
