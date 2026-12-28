@@ -415,6 +415,9 @@ private func testAdvisoryFillController() async throws {
     check(textField.overLimitNote(for: .text(sanitized[0].suggestedText)) == "42 characters, but this box holds 24. Shorten it.",
           "a suggestion longer than its box must be flagged")
     check(textField.overLimitNote(for: .text(String(repeating: "x", count: 24))) == nil, "an answer that just fits is fine")
+    let five = makeField(name: "Five", label: "Five", kind: "text", maxlen: 5)
+    check(five.overLimitNote(for: .text("ab\r\ncd")) != nil && five.overLimitNote(for: .text("ab\ncd")) == nil,
+          "line breaks count as they are stored, like the worker")
     check(makeField(name: "Free", label: "Free", kind: "text").overLimitNote(for: .text("any length")) == nil, "no limit, no note")
 
     let placeholdersFiltered = AdvisoryFillController.sanitizeCandidates(

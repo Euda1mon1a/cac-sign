@@ -716,7 +716,8 @@ def signed_change_notes(path):
 
 _WORD = re.compile(r"[^\W_]+")
 _PAINTS = {"f", "F", "f*", "B", "B*", "b", "b*", "S", "s"}  # fill or outline a shape
-_NO_INK = (255, 0, 255)  # paper no form uses, so white words show up on it too
+_PAPERS = (255, 0, 255), (0, 255, 0)  # two unlike papers: no colour of ink can match both, white included
+_COVERED = "Words are hidden under something drawn on the page"
 
 
 def _words_only(data, pages):
@@ -751,6 +752,17 @@ def _words_only(data, pages):
         out = io.BytesIO()
         pdf.save(out)
     return out.getvalue()
+
+
+def _ink(images, box):
+    """The colour drawn inside `box` on pages of `_PAPERS`, or None if nothing is."""
+    for paper, image in zip(_PAPERS, images):
+        def off(colour):
+            return sum(abs(a - b) for a, b in zip(colour, paper))
+        ink = max((c for _, c in _cut(image, box).getcolors(1 << 24)), key=off)
+        if off(ink) > 90:
+            return ink
+    return None
 
 
 def _cut(image, box):
@@ -820,11 +832,10 @@ def _covered_words(source, scale=2.0):
         return out
     alone = _cg_doc(_words_only(view, suspects))
     for i, words in suspects.items():
-        image, spans = _page_image(alone, i, scale, [v / 255 for v in _NO_INK]), []
+        images, spans = [_page_image(alone, i, scale, [v / 255 for v in paper]) for paper in _PAPERS], []
         for m, box, shown in words:
-            colours = _cut(image, box).getcolors(1 << 24)
-            ink = max((c for _, c in colours), key=lambda c: sum(abs(a - b) for a, b in zip(c, _NO_INK)))
-            if sum(abs(a - b) for a, b in zip(ink, _NO_INK)) <= 90:
+            ink = _ink(images, box)
+            if ink is None:
                 continue  # nothing is drawn there: an invisible text layer, or words cut off by their box
             # Same colour as what is there: tag text on white paper, but black words under a black box.
             if max(abs(a - b) for a, b in zip(ink, shown)) <= 48 and min(shown) >= 207:
@@ -845,7 +856,12 @@ def _mask_ids(text):
     def last4(m):
         keep = len(re.sub(r"\D", "", m.group())) - 4
         return re.sub(r"\d", lambda d, n=iter(range(99)): "\u2022" if next(n) < keep else d.group(), m.group())
-    return re.sub(r"\d(?:[ -]?\d){8,}", last4, text)
+    return re.sub(r"\d(?:[ ./\u2010-\u2015-]?\d){8,}", last4, text)
+
+
+def unquoted(warnings):
+    """The same warnings for an agent or a log: hidden words may be exactly what someone meant to remove."""
+    return [_COVERED + ". Open the file in CACSign to see them." if w.startswith(_COVERED) else w for w in warnings]
 
 
 def _covered_word_warnings(path):
@@ -859,7 +875,7 @@ def _covered_word_warnings(path):
         return []
     quotes = [(i, _short(_mask_ids(text))) for i, found in sorted(hidden.items()) for text in found]
     more = len(quotes) - 4
-    return ["Words are hidden under something drawn on the page: " +
+    return [_COVERED + ": " +
             "; ".join(f'"{text}" (page {i + 1})' for i, text in quotes[:4]) +
             (f"; and {more} more" if more > 0 else "") +
             ". You can't see them here, but they are in what you sign, and anyone can copy them out of the file."]

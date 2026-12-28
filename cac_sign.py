@@ -264,7 +264,7 @@ def over_limit(label, field_kind, maxlen, value):
 
     Never cut it to fit: a box drawn one cell per character shows only the first `maxlen`, while the file
     keeps them all, so the signer would sign characters nobody can see."""
-    count = len(str(value).replace("\r\n", "\n"))
+    count = len(str(value))  # as stored: a Windows line break is two
     if field_kind != "text" or not maxlen or maxlen < 0 or count <= maxlen:
         return None
     return f'"{label}" holds {maxlen} character{"" if maxlen == 1 else "s"}, and the answer has {count}. Shorten it.'

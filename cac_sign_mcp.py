@@ -253,15 +253,20 @@ def compact_inspect_doc(
     if doc.get("suggested_signature"):
         out["suggested_signature"] = doc["suggested_signature"]
     if doc.get("warnings"):
-        out["warnings"] = doc["warnings"]
+        out["warnings"] = _unquoted(doc["warnings"])
     if doc.get("notes"):
-        out["notes"] = doc["notes"]
+        out["notes"] = _unquoted(doc["notes"])
     if doc.get("signed_before"):
         out["signed_before"] = doc["signed_before"]
     if page is not None or only_blank:
         out["total_fields"] = len(raw_fields)
     out["fields"] = filtered
     return out
+
+
+def _unquoted(warnings: list[str]) -> list[str]:
+    from pdf_readers import unquoted  # only here: the server starts without the PDF libraries
+    return unquoted(warnings)
 
 
 def _compact_verify(res: dict[str, Any]) -> dict[str, Any]:
@@ -278,7 +283,7 @@ def _compact_verify(res: dict[str, Any]) -> dict[str, Any]:
         "signatures": sigs_out,
     }
     if res.get("warnings"):
-        out["warnings"] = res["warnings"]
+        out["warnings"] = _unquoted(res["warnings"])
     return out
 
 

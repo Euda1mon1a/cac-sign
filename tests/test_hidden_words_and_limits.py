@@ -102,6 +102,36 @@ def test_ordinary_pages_and_harmless_unseen_words_are_not_flagged(tmp_path):
     assert hidden(page(tmp_path / "a.pdf", draw)) == []
 
 
+@pytest.mark.parametrize("colour", [(1, 0, 1), (0, 1, 0), (0.95, 0.05, 1)], ids=["magenta", "green", "near magenta"])
+def test_words_in_the_colour_of_the_test_paper_are_still_found(tmp_path, colour):
+    def draw(c):
+        c.setFillColorRGB(*colour)
+        c.drawString(72, 700, "Clause nine applies")
+        box(c, 1)
+    assert '"Clause nine applies"' in hidden(page(tmp_path / "a.pdf", draw))[0]
+
+
+def test_agents_hear_about_hidden_words_but_not_what_they_say(tmp_path, capsys):
+    import cac_sign_mcp
+
+    def draw(c):
+        c.drawString(72, 700, "Pat Example " + "-".join(DUMMY_ID))
+        box(c, 0)
+    path = page(tmp_path / "a.pdf", draw)
+    assert "Pat Example" in hidden(path)[0]
+    for tool in ("inspect", "verify"):
+        cac_sign_mcp.main_tool([tool, path])
+        said = capsys.readouterr()
+        assert "Pat" not in said.out + said.err and "9999" not in said.out + said.err
+        assert tool == "verify" or "Words are hidden under something" in said.out
+
+
+@pytest.mark.parametrize("number", [*(mark.join(DUMMY_ID) for mark in ("-", " ", ".", "\u2013")), "2190999999"])
+def test_long_id_numbers_are_masked(number):
+    masked = pdf_readers._mask_ids(f"ID {number} on 12 Dec 2026")
+    assert masked.endswith("99 on 12 Dec 2026") and "219" not in masked
+
+
 def test_a_failed_check_says_so(tmp_path, monkeypatch):
     path = page(tmp_path / "a.pdf", lambda c: c.drawString(72, 700, "Words"))
     monkeypatch.setattr(pdf_readers, "_covered_words", lambda source: 1 / 0)
@@ -139,6 +169,10 @@ def test_an_answer_longer_than_its_box_is_refused_not_cut(tmp_path, limited, nam
         cac_sign.main([limited, "--set", f"{name}=123456789", "--no-sign", *extra])
         assert why in capsys.readouterr().out
     assert sorted(p.name for p in tmp_path.iterdir()) == ["limited.pdf", "stage"] and not list(stage.iterdir())
+
+
+def test_line_breaks_count_as_they_are_stored():
+    assert cac_sign.over_limit("Notes", "text", 5, "ab\r\ncd") and not cac_sign.over_limit("Notes", "text", 5, "ab\ncd")
 
 
 def test_an_answer_that_fits_is_written_whole(limited):

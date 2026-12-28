@@ -342,7 +342,8 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     paper, a scan's invisible text layer and 1 pt form-software tags never count. Measured Dec 2026 on
     912 real PDFs: 1 of 263 forms flagged (leftover words under solid panels, a true hit) and 14 of 649
     others; the 178 attack PDFs keep their verdicts. It adds about a third to the readers check. A patterned
-    cover is not one flat colour and is missed;
+    cover is not one flat colour and is missed. Agents get the warning without the words (`unquoted`), since a
+    cover may be someone's failed redaction;
   - Over-long answers (`cac_sign.over_limit`): `_sets`, `make_plan` and `set_field` all refuse them, and
     `--force` does not help. A comb box draws only the first /MaxLen characters while /V keeps them all, and
     the visual diff cannot see it, because the reviewed copy is cut the same way. The Mac app lets you type

@@ -200,7 +200,7 @@ extension FormFieldModel {
     /// the worker refuses the same values (`over_limit`), and counts characters the same way.
     public func overLimitNote(for value: FormValue) -> String? {
         guard kind == "text", let maxlen, maxlen > 0 else { return nil }
-        let count = value.stringValue.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars.count
+        let count = value.stringValue.unicodeScalars.count
         return count > maxlen ? "\(count) characters, but this box holds \(maxlen). Shorten it." : nil
     }
 }
