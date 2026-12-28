@@ -33,9 +33,9 @@
 - **Batch signing includes files with warnings:** `CACSign.app` lists every file's
   warnings in one review, then signs them all. Before, such files were left out
   without a word. The queue now says which files are left out, and why.
-- **No edit where nothing changes:** a profile no longer rewrites an answer that differs
-  only in case or spacing ("X" and "x"). That counted as replacing the applicant's
-  value, asked for a review, and kept the form out of batch signing.
+- **No flag where nothing changes:** a profile filling "x" over an applicant's "X" no longer
+  counts as replacing their answer. That asked for a review and kept the form out of batch
+  signing. The box is still filled and redrawn.
 - **Fewer false refusals:** a leftover mark deleting an object the file never had,
   which Acrobat can write when it saves, is now a warning instead of "PDF readers do
   not agree". Marks for objects that existed, are reused or are referred to are

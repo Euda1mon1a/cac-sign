@@ -321,7 +321,9 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     how co-signed forms normally work;
   - Batch signing in the app shows one sheet with every file's warnings; its button
     is the acknowledgement (`ack` is sent per file). `PrepareResult.isCovered` skips a
-    file whose staged warnings go beyond what was shown, or that has a flagged edit;
+    file whose staged warnings go beyond what was shown, or that has a flagged edit.
+    `expect_sha256` makes `prepare` refuse a file whose bytes changed since it was
+    opened, because no per-file review follows;
   - `describe_changes` lists every edit in the review, with flags when it
     replaces an existing value, sits above an earlier signer's signature on a
     field the profile doesn't fill, or isn't a profile field. Any flag disables

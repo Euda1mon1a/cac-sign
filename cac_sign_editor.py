@@ -247,8 +247,6 @@ def _form_model(path, profiles, identity, disagree):
             except SystemExit as e:
                 notes.append(str(e))
                 continue
-            if fld.kind == "text" and cac_sign.already_says(fld.value, val):
-                continue  # rewriting "X" as "x" would only look like an edit to someone else's answer
             proposals[fld.name] = (val.strip().lower() in cac_sign.TRUTHY) if fld.kind == "checkbox" else val
 
         out = []
@@ -528,6 +526,11 @@ def _say_value(f, v):
     return str(v) if v not in (None, "") else "(blank)"
 
 
+def _same_words(old, new):
+    """Equal give or take case and spacing: "X" on the form, "x" in the profile."""
+    return " ".join(str(old).split()).casefold() == " ".join(str(new).split()).casefold()
+
+
 def describe_changes(model, values):
     """Every edit the signer is about to sign, with plain-language flags for the surprising ones.
 
@@ -545,9 +548,12 @@ def describe_changes(model, values):
         if f is None:
             continue
         flags = []
-        if not _blank(f, f["value"]):
-            flags.append("replaces what the form already had")
         in_profile = prof is not None and name in prof
+        # A profile writing "x" over "X" is not a surprise. It is still written, not skipped: the stored
+        # value says nothing about what the box draws, and writing it redraws the box.
+        restated = in_profile and f["kind"] == "text" and _same_words(f["value"], new)
+        if not _blank(f, f["value"]) and not restated:
+            flags.append("replaces what the form already had")
         w = f["widgets"][0] if f["widgets"] else None
         if w and not in_profile:
             for page, top, signer in signed_areas:
@@ -572,6 +578,9 @@ def prepare(path, request, stage_dir, extra_args=()):
         _remove(snap, stage)
         return {"ok": False, "text": text}, None
 
+    expected = request.get("expect_sha256")
+    if expected is not None and expected != snap_sha:
+        return fail("The file changed after it was opened, so it was not signed. Close it and open it again.")
     model = form_model(snap)
     if model["blocked"]:
         return fail(model["blocked"])

@@ -482,7 +482,10 @@ def _inspect_paths(req: dict) -> dict:
                 if src_path.lower().endswith(".docx")
                 else None
             )
+            sha = cac_sign.file_sha256(pdf_path)
             raw_model = cac_sign_editor.review_model(pdf_path)
+            if cac_sign.file_sha256(pdf_path) != sha:  # batch signing binds to these bytes
+                raise ValueError("The file changed while it was being opened. Open it again.")
             notes = list(raw_model.get("notes") or [])
             if conv_note and conv_note not in notes:
                 notes.insert(0, conv_note)
@@ -494,7 +497,6 @@ def _inspect_paths(req: dict) -> dict:
                     "box": [float(v) for v in raw_sug["box"]],
                     "label": str(raw_sug["label"]) if raw_sug.get("label") else None,
                 }
-            sha = cac_sign.file_sha256(pdf_path)
             signed_before = raw_model.get("signed_before")
             if signed_before is None:
                 signed_before = [

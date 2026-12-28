@@ -400,7 +400,8 @@ public actor DesktopBridge {
         fields: [String]? = nil,
         page: Int?,
         box: [Double]?,
-        opensc: Bool
+        opensc: Bool,
+        expectSHA256: String? = nil
     ) async throws -> PrepareResult {
         var params: [String: Any] = [
             "pdf_path": pdfPath,
@@ -416,6 +417,7 @@ public actor DesktopBridge {
             params["fields"] = fields
         }
         if field == nil { params["field"] = NSNull() }
+        if let expectSHA256 { params["expect_sha256"] = expectSHA256 }
         return try await request(op: "prepare", params: params)
     }
 

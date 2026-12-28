@@ -2048,17 +2048,38 @@ def test_values_changed_after_an_earlier_signature_are_named(tmp_path, blank_for
     assert "WARNING: Changed after APPLICANT.TEST signed" in shown and "NOTE: Filled in after APPLICANT.TEST" in shown
 
 
-def test_profile_does_not_rewrite_an_answer_that_only_differs_in_case(tmp_path, blank_form, certs, capsys):
-    """The applicant typed "X", the profile fills "x": that is not an edit, and must not need a review."""
+def test_profile_restating_an_answer_in_other_case_is_not_a_flagged_edit(tmp_path, blank_form, certs, monkeypatch):
+    """The applicant typed "X", the profile fills "x": no review needed, but the box is still redrawn."""
     filled, signed = tmp_path / "filled.pdf", tmp_path / "signed.pdf"
     assert run(blank_form, "--set", "Name=X", "--set", "Phone=Y", "--no-sign", "-o", filled) == 0
     pyhanko_sign(filled, signed, "Applicant Signature", certs["applicant"])
     prof = {"id": "t", "description": "t", "match_fields": ["Name", "Phone"], "sign_field": "Signature",
             "fill": {"Name": "x", "Phone": "z"}}
-    m = cac_sign_editor.form_model(str(signed), profiles=[prof], identity={})
-    proposed = {f["name"]: f["proposed"] for f in m["fields"] if "proposed" in f}
-    assert proposed == {"Phone": "z"}  # a real difference is still proposed, and flagged when staged
-    args = cac_sign.argparse.Namespace(out=None, suffix="_signed", no_sign=False, force=False, profile=None,
-                                       no_profile_fill=False, set=None, place=None, field=None, reason=None)
-    plan = cac_sign.make_plan(str(signed), args, [prof], {})
-    assert [f[0] for f in plan.fills] == ["Phone"] and 'kept Name = "X"' in plan.notes
+    monkeypatch.setattr(cac_sign, "load_profiles", lambda *a, **k: [prof])
+    stage = tmp_path / "stage"; stage.mkdir()
+    extra = ["--p12", certs["supervisor"], "--p12-pass", "test"]
+
+    def prepare(vals):
+        return cac_sign_editor.prepare(str(signed), {"mode": "sign", "field": "Signature", "values": vals}, str(stage), extra)
+    res, pending = prepare({"Phone": "z"})
+    assert pending["needs_ack"] and "replaces" in res["changes"][0]["flags"][0]  # a different answer still is one
+    res, pending = prepare({"Name": "x"})
+    assert not pending["needs_ack"] and [c["flags"] for c in res["changes"]] == [[]]
+    done = cac_sign_editor.commit(pending, extra)
+    assert done["ok"], done["text"]
+    with pikepdf.open(done["output"]) as pdf:
+        f = next(f for f in pdf.Root.AcroForm.Fields if str(f.T) == "Name")
+        assert str(f.V) == "x" and b"x" in f.AP.N.read_bytes() and b"(X)" not in f.AP.N.read_bytes()
+
+
+def test_prepare_refuses_a_file_that_changed_since_it_was_opened(tmp_path, applicant_signed, certs):
+    import hashlib
+    stage = tmp_path / "stage"; stage.mkdir()
+    opened = hashlib.sha256(applicant_signed.read_bytes()).hexdigest()
+    req = {"mode": "sign", "field": "Signature", "values": {}, "expect_sha256": opened}
+    assert cac_sign_editor.prepare(str(applicant_signed), req, str(stage))[0]["ok"]
+    assert run(applicant_signed, "--set", "Name=Swapped", "--no-sign", "-o", tmp_path / "other.pdf") == 0
+    os.replace(tmp_path / "other.pdf", applicant_signed)
+    res, pending = cac_sign_editor.prepare(str(applicant_signed), req, str(stage))
+    assert not res["ok"] and pending is None and "changed after it was opened" in res["text"]
+    assert cac_sign_editor.prepare(str(applicant_signed), {**req, "expect_sha256": None}, str(stage))[0]["ok"]

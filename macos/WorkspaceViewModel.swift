@@ -1011,7 +1011,8 @@ public final class WorkspaceViewModel: ObservableObject {
                     fields: fieldsArg,
                     page: pageArg,
                     box: boxArg,
-                    opensc: openscEnabled
+                    opensc: openscEnabled,
+                    expectSHA256: doc.inspected.sha256  // no per-file review follows: only the bytes that were opened
                 )
                 guard prep.ready, let jobID = prep.job_id else {
                     failures.append(FileFailure(file: doc.inspected.file, error: prep.text ?? "it could not be prepared"))
