@@ -33,6 +33,9 @@
 - **Batch signing includes files with warnings:** `CACSign.app` lists every file's
   warnings in one review, then signs them all. Before, such files were left out
   without a word. The queue now says which files are left out, and why.
+- **Old versions can no longer be opened by mistake:** the installer kept two copies of each replaced app,
+  and macOS offered them in Spotlight and Open With. It now keeps one, named `CACSign.app.previous`, and
+  says when the open app is still the old version.
 - **After a batch, the app speaks for every file it signed:** the bar lists each signed file and
   drags, reveals or emails all of them at once. Before, it named and offered only the file on
   screen, so a batch of four looked like one.

@@ -146,6 +146,16 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
   `TokenMonitor` readiness and `InkStatus.saved`; `BlockedHelp` puts the reason on a
   clear overlay because macOS shows no tooltip on a disabled control.
 
+### Installing the macOS app
+
+- A saved old version must never end in `.app`. Every bundle with our ID is offered by Spotlight and
+  Open With, and LaunchServices may pick any of them. In December 2026 an 18-day-old backup was opened
+  that way and refused forms the installed app signs. `install_macos_app.sh` keeps one
+  `CACSign.app.previous`.
+- The installer swaps the bundle under a running app, which keeps running the old code. It prints a note.
+- After changing `pdf_readers.py`, run the private attack-PDF set (`check_corpus.py <checkout>`) as well as
+  the tests. Any BLOCK that comes back signable is a regression.
+
 ### PDF signing invariants
 
 - **Incremental only.** Fills and the signature go in one appended revision through

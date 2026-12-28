@@ -45,6 +45,11 @@ From a checkout with `.venv` synced, build and install the self-contained native
 ./scripts/install_macos_app.sh --rebuild
 ```
 
+The version it replaces is kept at `~/Library/Application Support/CACSign/Previous/<id>/CACSign.app.previous`.
+The name keeps Spotlight and Open With from offering an old version. To go back, quit CACSign and move the
+new app aside, then run `ditto <that folder> /Applications/CACSign.app`. An app that is already open keeps
+running the old version until you quit it; the installer says so.
+
 `CACSign.app` replaces the local browser tab with a native macOS workspace:
 - **Single-row toolbar & progressive disclosure:** One compact top bar with a live `CryptoTokenKit` CAC status pill (`CAC Ready` / `No CAC` + expiry and DoD Root CA trust check), drawing tools (`Select`, `Text`, `Check`, `Sig`), zoom, `Next Blank Field ⌘]` (Form menu), a `Fill ▾` menu (`Fill Matched ⇧⌘K`, ephemeral RAM patient paste `⇧⌘V`, on-device `Suggest from Note…`, `Remember Form Profile…`, persona switcher, `Save Filled Copy ⌘S`), and one primary **Review & Sign…** button. The Queue sidebar (`⌘\`) opens automatically at 2+ files, and the Inspector (`⌘I`) opens automatically for multi-signature forms or warnings.
 - **Smart multi-signature checklist & single-pass signing:** Automatically reads text around unlabeled `/Sig` fields to label each slot, flag other-party/staff lines as unchecked by default, pair adjacent Grant/Deny consent lines as mutually exclusive radio choices, and sign all selected slots sequentially in one verified pass (`--fields` in CLI, multi-box preview in app).

@@ -67,21 +67,24 @@ subprocess.check_call(["/usr/bin/codesign", "--verify", "--strict", "--deep", st
 if dst.exists():
     assert not dst.is_symlink(), "Destination is a symlink"
     assert bundle_id(dst) == expected, f"Refusing: {dst} belongs to {bundle_id(dst)}"
-    backup = work / "CACSign.app"
-    subprocess.check_call(["/usr/bin/ditto", str(dst), str(backup)])
-    subprocess.check_call(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(backup)])
+    subprocess.check_call(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(dst)])
+    # Not ".app": Spotlight and Open With offer every bundle with our ID, and an old copy still has the
+    # old rules. One was opened by mistake on 2026-12-28 and refused forms the installed app signs.
+    backup = work / "CACSign.app.previous"
     assert dst.parent.stat().st_dev == staged.stat().st_dev, "Cross-volume swap"
     swap(staged, dst)
     try:
         assert bundle_id(dst) == expected
         subprocess.check_call(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(dst)])
-        staged.rename(work / "previous-session.app")
+        staged.rename(backup)
     except BaseException:
-        if (work / "previous-session.app").exists() and not staged.exists():
-            (work / "previous-session.app").rename(staged)
+        if backup.exists() and not staged.exists():
+            backup.rename(staged)
         swap(dst, staged)
         raise
     print(f"[install-cacsign] Backed up prior CACSign.app -> {backup}")
+    print("[install-cacsign] To go back: quit CACSign, move the new app aside, and copy that folder to "
+          f"{dst}")
 else:
     staged.rename(dst)
     subprocess.check_call(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(dst)])
@@ -118,3 +121,6 @@ if [[ "${REGISTER_DOCK}" -eq 1 && "${DEST_APP}" == "/Applications/CACSign.app" ]
 fi
 
 echo "[install-cacsign] Installed and verified ${DEST_APP} (${BUNDLE_ID})"
+if pgrep -f "^${DEST_APP}/Contents/MacOS/CACSign" >/dev/null 2>&1; then
+  echo "[install-cacsign] CACSign is open and is still the old version. Quit it and open it again."
+fi
