@@ -231,7 +231,17 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     signing through pyHanko and display through Apple's CoreGraphics; Acrobat is a
     fourth reader that cannot be run. So the page refuses to sign when:
     - qpdf had to repair the file, or `check_pdf_syntax` reports a problem;
-    - pyHanko's strict parser rejects it;
+    - pyHanko's strict parser rejects it. One exemption: an update that marks an
+      object deleted with next generation 0, when no revision defines that number
+      and nothing in any revision or trailer refers to it (`_phantom_marks`).
+      Acrobat's incremental saves write these, and pyHanko refuses them all
+      ("unclear semantics"); three real course-request forms were blocked by it
+      (Dec 2026). `_strict_reader` re-runs the strict parser with only those
+      numbers skipped, through a context variable, so every other strict rule and
+      the three-reader comparison still apply and pyHanko stays strict elsewhere.
+      A number that existed, is reused later or is referred to is still refused.
+      It shows as a viewer warning. If pyHanko's private `_check_freed_refs` goes
+      away, the file is refused as before;
     - the file is XFA or has hybrid tables. That is detected from the parsed
       data (pyHanko `xrefs.hybrid_xrefs_present`, qpdf's trailer), because a
       byte search misses `/XRef#53tm`;
@@ -303,7 +313,12 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     can switch a layer off and reveal what it covered). They are not refusals, because real forms carry them, but the
     signer must have seen them: `prepare` sets `needs_ack` for them as for flagged
     changes, and `make_plan` adds them to the CLI and quick Quick Action plan as
-    `WARNING:` lines;
+    `WARNING:` lines. They also name every value replaced or cleared after an
+    earlier signature (`changed_since_signed` compares /V at the signed revision
+    with now): a form signed once and re-titled for three other courses still
+    verifies, because PDF lets boxes change after signing. Boxes that were blank
+    at that signature and are filled now are a note, not a warning, since that is
+    how co-signed forms normally work;
   - `describe_changes` lists every edit in the review, with flags when it
     replaces an existing value, sits above an earlier signer's signature on a
     field the profile doesn't fill, or isn't a profile field. Any flag disables

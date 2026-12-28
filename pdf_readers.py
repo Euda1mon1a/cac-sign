@@ -10,7 +10,7 @@ screen something it prints: the review shows the screen view, and a printout is
 what gets filed.
 """
 from __future__ import annotations
-import functools, hashlib, io, os
+import contextvars, functools, hashlib, io, os, re
 
 import cac_sign
 
@@ -548,6 +548,148 @@ def _screen_print_problems(pdf):
     return out
 
 
+# ---------- a deletion mark for an object that never existed ----------
+
+_IGNORED_MARKS = contextvars.ContextVar("cac_sign_ignored_marks", default=frozenset())
+
+
+def _phantom_marks(reader):
+    """Object numbers an update marks deleted (next generation 0) although the file never has them.
+
+    Acrobat's incremental saves leave these behind. pyHanko's strict parser refuses every one, because
+    the spec doesn't say what a later reuse would mean. Only a number no revision defines and nothing
+    refers to is returned: every reader sees the same nothing there.
+    """
+    from pyhanko.pdf_utils import generic
+    sections = []
+    for rev in range(reader.xrefs.total_revisions):
+        data = reader.xrefs.get_xref_data(rev)
+        sections.append([data] + ([data.hybrid.xref_data] if data.hybrid is not None else []))
+    marked = {n for parts in sections[1:] for d in parts for n, gen in d.freed.items() if gen == 0}
+    marked -= {n for parts in sections for d in parts for n in (*d.standard_xrefs, *d.xrefs_in_objstm)}
+    if not marked:
+        return frozenset()
+    used = set()
+
+    def visit(obj):
+        if isinstance(obj, generic.IndirectObject):
+            used.add(obj.idnum)
+        elif isinstance(obj, dict):
+            for k in obj:
+                visit(obj.raw_get(k))
+        elif isinstance(obj, list):
+            for i in range(len(obj)):
+                visit(obj.raw_get(i))
+    for rev, parts in enumerate(sections):
+        visit(reader.trailer.flatten(rev))
+        for d in parts:
+            for num, gen in [(n, g) for n, (g, _) in d.standard_xrefs.items()] + [(n, 0) for n in d.xrefs_in_objstm]:
+                visit(reader.get_object(generic.Reference(num, gen, reader), revision=rev))
+    return frozenset(marked - used)
+
+
+def _install_mark_filter():
+    """Let pyHanko's strict check skip the marks in _IGNORED_MARKS (none, unless _strict_reader sets some)."""
+    from pyhanko.pdf_utils import xref
+    check = xref._check_freed_refs
+    if getattr(check, "cac_sign", False):
+        return
+
+    def filtered(ix, section, all_sections):
+        freed, ignore = section.xref_data.freed, _IGNORED_MARKS.get()
+        skipped = {n: gen for n, gen in freed.items() if ix > 0 and gen == 0 and n in ignore}
+        for n in skipped:
+            del freed[n]
+        try:
+            check(ix, section, all_sections)
+        finally:
+            freed.update(skipped)
+    filtered.cac_sign = True
+    xref._check_freed_refs = filtered
+
+
+def _strict_reader(data):
+    """(pyHanko's strict reader, phantom deletion marks it was told to skip). Every other rule stays on."""
+    from pyhanko.pdf_utils.misc import PdfStrictReadError
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    try:
+        return PdfFileReader(io.BytesIO(data), strict=True), frozenset()
+    except PdfStrictReadError as e:
+        if "free xref with next generation 0" not in str(e):
+            raise
+        marks = _phantom_marks(PdfFileReader(io.BytesIO(data), strict=False))
+        if not marks:
+            raise
+        _install_mark_filter()
+        token = _IGNORED_MARKS.set(marks)
+        try:
+            return PdfFileReader(io.BytesIO(data), strict=True), marks
+        finally:
+            _IGNORED_MARKS.reset(token)
+
+
+# ---------- what changed after someone signed ----------
+
+def _short(v):
+    v = " ".join(str(v).split())
+    return v if len(v) <= 40 else v[:39] + "\u2026"
+
+
+def changed_since_signed(path):
+    """Per earlier signature, the boxes whose value is no longer what that person signed.
+
+    [{"field", "signer", "when", "changed": [(name, then, now)], "filled": [name]}]. `filled` boxes were
+    blank when they signed. The signature still verifies either way: PDF lets boxes be filled in later.
+    """
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    blank, out = (None, "", "/Off"), []
+
+    def values(root):
+        acro = cac_sign._get(root, "/AcroForm")
+        fields = cac_sign.walk_fields(acro) if acro is not None else {}
+        return {n: ("" if f.value in blank else str(f.value)) for n, f in fields.items()
+                if f.kind not in ("signature", "button")}
+    with open(path, "rb") as f:
+        r = PdfFileReader(f, strict=False)
+        sigs = [s for s in r.embedded_signatures if s.signed_revision < r.xrefs.total_revisions - 1]
+        if not sigs:
+            return out
+        info = {s["field"]: s for s in cac_sign.verify_signatures(path)}
+        now = values(r.root)
+        for s in sigs:
+            then = values(r.get_historical_root(s.signed_revision))
+            diff = [(n, then.get(n, ""), v) for n, v in now.items() if v != then.get(n, "")]
+            if diff:
+                who = info.get(s.field_name, {})
+                out.append({"field": s.field_name, "when": who.get("when", "?"),
+                            "signer": re.sub(r"\.\d{10}$", "", str(who.get("signer", "?"))),
+                            "changed": [d for d in diff if d[1]], "filled": [d[0] for d in diff if not d[1]]})
+    return out
+
+
+def _signed_change_warnings(path):
+    out = []
+    for s in changed_since_signed(path):
+        if s["changed"]:
+            what = "; ".join(f'"{n}" was "{_short(a)}", now ' + (f'"{_short(b)}"' if b else "blank")
+                             for n, a, b in s["changed"][:6])
+            more = len(s["changed"]) - 6
+            out.append(f'Changed after {s["signer"]} signed ({s["when"]}): {what}' +
+                       (f"; and {more} more" if more > 0 else "") +
+                       ". That signature covers the earlier values, not these.")
+    return out
+
+
+def signed_change_notes(path):
+    """Boxes that were blank when an earlier signer signed and are filled now: ordinary, but worth seeing."""
+    try:
+        return [f'Filled in after {s["signer"]} signed ({s["when"]}): ' + ", ".join(s["filled"][:8]) +
+                (f" and {len(s['filled']) - 8} more" if len(s["filled"]) > 8 else "") + "."
+                for s in changed_since_signed(path) if s["filled"]]
+    except Exception:
+        return []  # viewer_warnings already says the comparison could not be made
+
+
 def viewer_warnings(path):
     """Things other viewers may show differently, in a file that is otherwise consistent.
 
@@ -601,13 +743,24 @@ def viewer_warnings(path):
         if cropped:
             out.append(f"Part of page {', '.join(map(str, cropped[:5]))} lies outside the area viewers show "
                        "(its crop box), so anything there is not shown here but is in what you sign.")
+    try:
+        with open(path, "rb") as f:
+            marks = _strict_reader(f.read())[1]
+    except Exception:
+        marks = ()  # reader_problems refuses the file and says why
+    if marks:
+        out.append(f"This file marks object {', '.join(map(str, sorted(marks)[:5]))} as deleted, but never had it. "
+                   "Acrobat can leave this behind when it saves. Nothing on the page uses it.")
+    try:
+        out += _signed_change_warnings(path)
+    except Exception as e:
+        out.append(f"Could not compare this form with what earlier signers signed ({type(e).__name__}).")
     return out
 
 
 @functools.lru_cache(maxsize=8)
 def _reader_problems(path, *stat_key):
     import pikepdf
-    from pyhanko.pdf_utils.reader import PdfFileReader
     try:
         import Quartz
     except ImportError:  # not a Mac: no CoreGraphics to compare against
@@ -647,7 +800,7 @@ def _reader_problems(path, *stat_key):
     if warnings or syntax:
         problems.append("qpdf had to repair it or found errors (" + "; ".join(warnings + syntax)[:240] + ")")
     try:
-        r = PdfFileReader(io.BytesIO(data), strict=True)
+        r = _strict_reader(data)[0]
         pages = _pyhanko_pages(r)
         h_annots = []
         for pg in pages:

@@ -27,6 +27,13 @@
   added under-line caption detection and shared-underline column splitting in
   `field_detection.py`; trimmed macOS 27 Vision OCR trailing-underscore bleed on
   scanned labels.
+- **Changes after an earlier signature are named:** the review and the CLI plan now
+  say which values were replaced after someone signed, with the old and new value
+  (a warning to acknowledge), and which blank boxes were filled in since (a note).
+- **Fewer false refusals:** a leftover mark deleting an object the file never had,
+  which Acrobat can write when it saves, is now a warning instead of "PDF readers do
+  not agree". Marks for objects that existed, are reused or are referred to are
+  still refused.
 - Sign with ink or CAC. `--save-ink` keeps the drawn signature from a PDF signed in
   Preview (0600, Application Support); `--ink` stamps it in the signature box in one
   incremental update, with the usual reader, revision and visual checks and a ledger

@@ -58,7 +58,7 @@ sys.path.insert(0, HERE)
 import cac_sign  # noqa: E402
 from cac_sign_finder import run_cli  # noqa: E402
 from cac_signing import verify_signatures  # noqa: E402
-from pdf_readers import _differs, reader_problems, render_page, viewer_warnings  # noqa: E402
+from pdf_readers import _differs, reader_problems, render_page, signed_change_notes, viewer_warnings  # noqa: E402
 
 PAGE_HTML = os.path.join(HERE, "editor.html")
 IDLE_SECONDS = 600           # the open page pings every 60 s, so this only ends abandoned sessions
@@ -223,7 +223,7 @@ def _form_model(path, profiles, identity, disagree):
     identity = cac_sign.load_identity() if identity is None else identity
     geo, annot_page = page_geometry(path)
     warnings = viewer_warnings(path)
-    notes = list(warnings)
+    notes = list(warnings) + signed_change_notes(path)
     with open(path, "rb") as f:
         r = PdfFileReader(f, strict=False)
         acro = cac_sign._get(r.root, "/AcroForm")

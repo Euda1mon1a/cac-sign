@@ -471,12 +471,12 @@ def make_plan(path, args, profiles, identity):
                          "here might not be what Acrobat shows -- check it in Acrobat; --force signs anyway")
             return plan
     if not args.no_sign:
-        from pdf_readers import viewer_warnings
+        from pdf_readers import signed_change_notes, viewer_warnings
         try:
             warns = viewer_warnings(path)
         except Exception as e:  # only reachable with --force, which skipped the readers gate
             warns = [f"could not check how other viewers show this file ({type(e).__name__})"]
-        plan.notes += [f"WARNING: {w}" for w in warns]
+        plan.notes += [f"WARNING: {w}" for w in warns] + [f"NOTE: {n}" for n in signed_change_notes(path)]
         for e in signed_before(file_sha256(path))[:2]:
             plan.notes.append(f"NOTE: you already signed this exact file on {_when(e.get('when'))} "
                               f"-> {os.path.basename(e.get('output', '?'))}")

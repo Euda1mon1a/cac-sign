@@ -1939,3 +1939,110 @@ def test_detects_under_line_captions_and_splits_signature_date_line(tmp_path):
     date_box = next(f["widgets"][0]["box"] for f in model["fields"] if f["label"] == "Date")
     assert sig["box"][2] < date_box[0]  # non-overlapping split along the shared underline
 
+
+
+# ---------- deletion marks for objects that never existed; changes after an earlier signature ----------
+
+def _update(path, entries, objects=b"", root_extra=b""):
+    """Append a hand-written incremental update. `entries` maps object number -> 'f' or an offset into `objects`."""
+    import re
+    data = path.read_bytes()
+    prev = int(re.findall(rb"startxref\s+(\d+)", data)[-1])
+    with pikepdf.open(path) as pdf:
+        root, size = pdf.Root.objgen[0], int(pdf.trailer.Size)
+    if not data.endswith(b"\n"):
+        data += b"\n"
+    base, table = len(data), b""
+    for num, where in sorted(entries.items()):
+        line = b"0000000000 00000 f \n" if where == "f" else b"%010d 00000 n \n" % (base + where)
+        table += b"%d 1\n" % num + line
+    at = base + len(objects)
+    path.write_bytes(data + objects + b"xref\n" + table + b"trailer\n<< /Size %d /Root %d 0 R /Prev %d%s >>\nstartxref\n%d\n%%%%EOF\n"
+                     % (max(size, max(entries) + 1), root, prev, root_extra, at))
+    return path
+
+
+def _free_number(path):
+    with pikepdf.open(path) as pdf:
+        return int(pdf.trailer.Size)
+
+
+def _strict_refuses(path):
+    from pyhanko.pdf_utils.misc import PdfStrictReadError
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    with open(path, "rb") as f, pytest.raises(PdfStrictReadError):
+        PdfFileReader(f, strict=True)
+
+
+def test_deletion_mark_for_an_object_that_never_existed_warns_instead_of_blocking(tmp_path, applicant_signed, certs, capsys):
+    """Acrobat leaves these in real forms; pyHanko's strict parser alone refuses them."""
+    num = _free_number(applicant_signed)
+    _update(applicant_signed, {num: "f"})
+    _strict_refuses(applicant_signed)
+    assert pdf_readers.reader_problems(str(applicant_signed)) == []
+    assert any(f"marks object {num} as deleted" in w for w in pdf_readers.viewer_warnings(str(applicant_signed)))
+    _strict_refuses(applicant_signed)  # the exemption is per file: pyHanko itself is as strict as before
+
+    stage = tmp_path / "stage"; stage.mkdir()
+    extra = ["--p12", certs["supervisor"], "--p12-pass", "test"]
+    res, pending = cac_sign_editor.prepare(str(applicant_signed), {"mode": "sign", "field": "Signature", "values": {}},
+                                           str(stage), extra)
+    assert res["ok"], res
+    refused = cac_sign_editor.commit(pending, extra, ack=False)
+    assert not refused["ok"] and refused["needs_ack"]
+    done = cac_sign_editor.commit(pending, extra, ack=True)
+    assert done["ok"] and all(s["ok"] for s in done["signatures"]) and len(done["signatures"]) == 2
+    assert pdf_readers.reader_problems(done["output"]) == []
+    capsys.readouterr()
+    run(applicant_signed, "--field", "Signature", "--suffix", "_cli", "--dry-run", *extra)
+    assert "WARNING: This file marks object" in capsys.readouterr().out
+
+
+def test_deletion_marks_that_could_mean_something_still_block(tmp_path, applicant_signed):
+    num = _free_number(applicant_signed)
+
+    def copy(name):
+        p = tmp_path / name
+        p.write_bytes(applicant_signed.read_bytes())
+        return p
+    obj = b"%d 0 obj\n<< /Note (x) >>\nendobj\n" % num
+    # it existed, then was deleted
+    existed = _update(_update(copy("existed.pdf"), {num: 0}, obj), {num: "f"})
+    # it is deleted, then used after all
+    reused = _update(_update(copy("reused.pdf"), {num: "f"}), {num: 0}, obj)
+    # something still points at it
+    other = b"%d 0 obj\n<< /Points %d 0 R >>\nendobj\n" % (num + 1, num)
+    pointed = _update(copy("pointed.pdf"), {num: "f", num + 1: 0}, other)
+    trailer = _update(copy("trailer.pdf"), {num: "f"}, root_extra=b" /Extra %d 0 R" % num)
+    for bad in (existed, reused, pointed, trailer):
+        assert any("strict parser rejects" in p for p in pdf_readers.reader_problems(str(bad))), bad.name
+        assert cac_sign_editor.form_model(str(bad), profiles=[], identity={})["blocked"], bad.name
+    # a harmless mark does not excuse anything else
+    hybrid = _update(copy("hybrid.pdf"), {num: "f"}, root_extra=b" /XRef#53tm 0")
+    assert pdf_readers.reader_problems(str(hybrid))
+
+
+def test_values_changed_after_an_earlier_signature_are_named(tmp_path, blank_form, certs, capsys):
+    filled, signed = tmp_path / "filled.pdf", tmp_path / "signed.pdf"
+    assert run(blank_form, "--set", "Name=PALS", "--no-sign", "-o", filled) == 0
+    pyhanko_sign(filled, signed, "Applicant Signature", certs["applicant"])
+    assert pdf_readers.changed_since_signed(str(signed)) == []
+
+    # filling a blank box is what forms are for: noted, no tick needed
+    added = tmp_path / "added.pdf"
+    assert run(signed, "--set", "Phone=555", "--set", "Agree=yes", "--no-sign", "-o", added) == 0
+    m = cac_sign_editor.form_model(str(added), profiles=[], identity={})
+    assert m["warnings"] == []
+    note = next(n for n in m["notes"] if n.startswith("Filled in after APPLICANT.TEST signed"))
+    assert "Phone" in note and "Agree" in note and "Name" not in note and "0000000001" not in note
+
+    # replacing what they signed needs one, and says what it was
+    changed = tmp_path / "changed.pdf"
+    assert run(added, "--set", "Name=BLS", "--no-sign", "-o", changed) == 0
+    m = cac_sign_editor.form_model(str(changed), profiles=[], identity={})
+    assert m["blocked"] is None
+    assert any('"Name" was "PALS", now "BLS"' in w for w in m["warnings"])
+    capsys.readouterr()
+    run(changed, "--field", "Signature", "--dry-run", "--p12", certs["supervisor"], "--p12-pass", "test")
+    shown = capsys.readouterr().out
+    assert "WARNING: Changed after APPLICANT.TEST signed" in shown and "NOTE: Filled in after APPLICANT.TEST" in shown

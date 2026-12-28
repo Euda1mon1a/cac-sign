@@ -232,7 +232,8 @@ are kept when you update.
   unknown sender matters, open your signed copy in Acrobat too. That goes double for
   PDFs with layers: the review draws them with Apple's renderer alone, and some layer
   settings are left to each viewer, so a layered PDF always asks you to check it in
-  Acrobat first.
+  Acrobat first. One harmless leftover only warns: a mark that deletes an object the
+  file never had, which Acrobat can write when it saves.
 - **Something is hidden on screen but prints**: an annotation flagged that way,
   layers switched off, or a box shown only on screen that covers printed text. You
   would be signing content you never saw.
