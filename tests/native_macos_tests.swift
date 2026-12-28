@@ -783,6 +783,41 @@ private func testNoNewSignatureIsNotVerified() {
     check(FileFailure.unverified(["a.pdf", "b.pdf"]).hasPrefix("Signed, not verified: a.pdf, b.pdf."), "A batch must name unverified files")
 }
 
+private func testBatchBarCoversEveryFile() {
+    func file(_ name: String, ok: Bool = true, mode: SignMode = .cac, next: String? = "Email it to RTS.") -> SignedBatch.File {
+        let sig = SignatureSummary(field: "Advisor", signer: "ROE.RICHARD.A.1000000002", when: "14 Oct 2026 09:30", ok: ok, detail: "")
+        return SignedBatch.File(
+            url: URL(fileURLWithPath: "/tmp/\(name)"),
+            outcome: SignedOutcome(mode: mode, signatures: mode == .cac ? [sig] : [], signedBefore: []),
+            nextStep: next
+        )
+    }
+    check(SignedBatch(files: []) == nil && SignedBatch(files: [file("a.pdf")]) == nil, "One file keeps its own bar")
+    guard let good = SignedBatch(files: [file("a.pdf"), file("b.pdf"), file("c.pdf", next: " ")]) else {
+        return check(false, "Three signed files are a batch")
+    }
+    check(good.headline == "3 Files Signed & Verified" && !good.needsCheck, "Batch headline must count every file, got \(good.headline)")
+    check(good.urls.map(\.lastPathComponent) == ["a.pdf", "b.pdf", "c.pdf"], "Reveal, drag and email must cover every file")
+    check(good.nextSteps == ["Email it to RTS."], "A shared next step is said once")
+    check(["a.pdf", "b.pdf", "c.pdf"].allSatisfy(good.emailBody.contains) && good.emailBody.contains("3 CAC-signed PDFs"),
+          "Batch email must name every file")
+
+    guard let mixed = SignedBatch(files: [file("a.pdf"), file("b.pdf", ok: false)]) else {
+        return check(false, "Two signed files are a batch")
+    }
+    check(mixed.needsCheck && mixed.headline == "2 Files Signed, 1 Not Verified", "The headline must count the bad file, got \(mixed.headline)")
+    check(!mixed.emailBody.contains("CAC-signed PDFs") && mixed.emailBody.contains("b.pdf (Signed, Not Verified)"),
+          "Batch email must carry the caveat on the right file")
+
+    let many = SignedBatch(files: (1...9).map { file("\($0).pdf", ok: $0 != 9) })
+    check(many?.listed().map(\.name) == ["9.pdf", "1.pdf", "2.pdf", "3.pdf", "4.pdf", "5.pdf"],
+          "A long list must still show the file to check")
+    check(good.listed().count == 3, "A short list shows every file")
+
+    let ink = SignedBatch(files: [file("a.pdf"), file("b.pdf", mode: .ink)])
+    check(ink?.headline == "2 Files Signed" && ink?.emailBody.contains("CAC-signed") == false, "Ink must not be called verified or CAC-signed")
+}
+
 private func testBatchSignsOnlyWhatWasShown() throws {
     func covered(_ warnings: [String], flags: [String]? = nil, needsAck: Bool, seen: [String]) throws -> Bool {
         var obj: [String: Any] = ["ready": true, "warnings": warnings, "needs_ack": needsAck]
@@ -897,6 +932,7 @@ struct NativeMacOSTests {
         testInkOverFailedSignatureSaysSo()
         testNoNewSignatureIsNotVerified()
         try testBatchSignsOnlyWhatWasShown()
+        testBatchBarCoversEveryFile()
         testFileFailureSummaryNamesEachFile()
         testBlankFieldsInReadingOrder()
         try testServicesProvider()

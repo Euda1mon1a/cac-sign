@@ -973,7 +973,7 @@ private struct CenterDocumentPane: View {
                 .background(Color.secondary.opacity(0.08))
             }
 
-            PostSignActionBar(session: session) {
+            PostSignActionBar(session: session, batch: vm.signedBatch(containing: session)) {
                 Task { await vm.continueSigningOutput(sessionID: session.id) }
             }
 

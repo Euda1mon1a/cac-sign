@@ -67,7 +67,9 @@ private final class FlattenedPageImageCache {
 public struct CGPDFPageView: View {
     public let pdfURL: URL
     public let pageIndex: Int
-    @State private var flattenedImage: NSImage?
+    /// Kept with its key, so one file's page is never shown as another's while the next one renders.
+    @State private var flattened: (key: String, image: NSImage)?
+    @State private var failedKey: String?
 
     public init(pdfURL: URL, pageIndex: Int) {
         self.pdfURL = pdfURL
@@ -78,21 +80,33 @@ public struct CGPDFPageView: View {
         let key = FlattenedPageImageCache.shared.cacheKey(for: pdfURL, pageIndex: pageIndex)
         ZStack {
             CGPDFVectorBackdropRepresentable(pdfURL: pdfURL, pageIndex: pageIndex)
-            if let img = flattenedImage ?? FlattenedPageImageCache.shared.cached(for: key) {
+            if let img = (flattened?.key == key ? flattened?.image : nil) ?? FlattenedPageImageCache.shared.cached(for: key) {
                 Image(nsImage: img)
                     .resizable()
                     .interpolation(.high)
+            } else if failedKey == key {
+                // The backdrop alone has no field values or signatures, so it must not pass for the page.
+                Label("This page could not be drawn. Open \(pdfURL.lastPathComponent) in Preview to see it.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange))
+                    .padding(8)
+                    .frame(maxHeight: .infinity, alignment: .top)
             }
         }
         .task(id: key) {
             if let hit = FlattenedPageImageCache.shared.cached(for: key) {
-                flattenedImage = hit
+                flattened = (key, hit)
                 return
             }
             if let pngData = try? await DesktopBridge.shared.renderPagePNG(pdfPath: pdfURL.path, page: pageIndex, scale: 2.0),
                let decoded = NSImage(data: pngData) {
                 FlattenedPageImageCache.shared.store(decoded, for: key)
-                flattenedImage = decoded
+                flattened = (key, decoded)
+            } else if !Task.isCancelled {
+                failedKey = key
             }
         }
     }
@@ -173,7 +187,7 @@ public struct PDFPageCanvasView: View {
     }
 
     public var body: some View {
-        let pdfURL = URL(fileURLWithPath: session.inspected.pdf_path)
+        let pdfURL = session.displayedPDFURL
         ScrollViewReader { scroller in
             pageStack(pdfURL: pdfURL)
                 .onChange(of: vm.revealRequest) { _, request in
@@ -205,6 +219,13 @@ public struct PDFPageCanvasView: View {
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             Spacer()
+                            if let signed = session.signedOutputURL {
+                                Text("Showing the signed copy: \(signed.lastPathComponent)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                             if vm.activeTool != .select && !session.isBlocked && session.signedOutputURL == nil {
                                 Label("Drag on page to place \(vm.activeTool.label)", systemImage: vm.activeTool.systemImage)
                                     .font(.caption.weight(.semibold))
@@ -249,25 +270,29 @@ private struct PDFSinglePageInteractiveView: View {
             CGPDFPageView(pdfURL: pdfURL, pageIndex: pageIndex)
                 .frame(width: scaledSize.width, height: scaledSize.height)
 
-            // Form & Added Field Widgets on this page
-            ForEach(session.inspected.fields) { field in
-                ForEach(Array(field.widgets.enumerated()), id: \.offset) { wIdx, widget in
-                    if widget.page == pageIndex {
-                        FieldWidgetOverlayView(
-                            vm: vm,
-                            session: session,
-                            field: field,
-                            widget: widget,
-                            widgetIndex: wIdx,
-                            pageIndex: pageIndex,
-                            scaledSize: scaledSize
-                        )
+            // Form & Added Field Widgets on this page. They describe the file before signing, so over the
+            // signed copy they would hide its values and still say "Sign Here".
+            if session.signedOutputURL == nil {
+                ForEach(session.inspected.fields) { field in
+                    ForEach(Array(field.widgets.enumerated()), id: \.offset) { wIdx, widget in
+                        if widget.page == pageIndex {
+                            FieldWidgetOverlayView(
+                                vm: vm,
+                                session: session,
+                                field: field,
+                                widget: widget,
+                                widgetIndex: wIdx,
+                                pageIndex: pageIndex,
+                                scaledSize: scaledSize
+                            )
+                        }
                     }
                 }
             }
 
             // Placed / Suggested Signature Box (when no native signature field is selected)
-            if session.selectedSignFields.isEmpty,
+            if session.signedOutputURL == nil,
+               session.selectedSignFields.isEmpty,
                let sigBox = session.placedSignature,
                sigBox.page == pageIndex {
                 PlacedSignatureOverlayView(

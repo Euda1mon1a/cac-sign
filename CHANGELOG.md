@@ -33,6 +33,11 @@
 - **Batch signing includes files with warnings:** `CACSign.app` lists every file's
   warnings in one review, then signs them all. Before, such files were left out
   without a word. The queue now says which files are left out, and why.
+- **After a batch, the app speaks for every file it signed:** the bar lists each signed file and
+  drags, reveals or emails all of them at once. Before, it named and offered only the file on
+  screen, so a batch of four looked like one.
+- **The page on screen is the signed copy:** after signing, the original was still drawn, without the
+  signature or the filled boxes. A page that can't be drawn now says so.
 - **No flag where nothing changes:** a profile filling "x" over an applicant's "X" no longer
   counts as replacing their answer. That asked for a review and kept the form out of batch
   signing. The box is still filled and redrawn.

@@ -622,6 +622,65 @@ public struct SignedOutcome: Equatable, Sendable {
     }
 }
 
+/// Everything one batch signed, so the bar afterwards speaks for all of it and not just the file on screen.
+public struct SignedBatch: Equatable, Sendable {
+    public struct File: Equatable, Sendable {
+        public let url: URL
+        public let outcome: SignedOutcome
+        public let nextStep: String?
+
+        public init(url: URL, outcome: SignedOutcome, nextStep: String? = nil) {
+            self.url = url
+            self.outcome = outcome
+            self.nextStep = nextStep
+        }
+
+        public var name: String { url.lastPathComponent }
+    }
+
+    public let files: [File]
+
+    /// Nil for fewer than two files: a single file has its own bar.
+    public init?(files: [File]) {
+        guard files.count >= 2 else { return nil }
+        self.files = files
+    }
+
+    public var urls: [URL] { files.map(\.url) }
+
+    /// The names the bar lists. A long batch is cut short, but never at the cost of a file to check.
+    public func listed(limit: Int = 6) -> [File] {
+        guard files.count > limit else { return files }
+        let check = files.filter(\.outcome.needsCheck)
+        return check + files.filter { !$0.outcome.needsCheck }.prefix(max(0, limit - check.count))
+    }
+
+    public var needsCheck: Bool { files.contains { $0.outcome.needsCheck } }
+
+    public var headline: String {
+        let unverified = files.filter(\.outcome.needsCheck).count
+        if unverified > 0 { return "\(files.count) Files Signed, \(unverified) Not Verified" }
+        let all = files.allSatisfy { $0.outcome.kind == .verified }
+        return "\(files.count) Files Signed\(all ? " & Verified" : "")"
+    }
+
+    /// Forms of one kind share a next step, so each is said once.
+    public var nextSteps: [String] {
+        var seen = Set<String>()
+        return files.compactMap { $0.nextStep?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    public var emailSubject: String { "Signed Forms: \(files.count) files" }
+
+    public var emailBody: String {
+        let all = files.allSatisfy { $0.outcome.kind == .verified }
+        let list = files.map { "- \($0.name)" + ($0.outcome.kind == .verified ? "" : " (\($0.outcome.headline))") }
+        return "Attached are \(files.count) \(all ? "CAC-signed PDFs" : "PDFs"):\n"
+            + list.joined(separator: "\n") + "\nPlease review before sending."
+    }
+}
+
 /// The saved signature lifted from a PDF signed in Preview (`ink_status` / `ink_save`).
 public struct InkStatus: Codable, Equatable, Sendable {
     public let saved: Bool
