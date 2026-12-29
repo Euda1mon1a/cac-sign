@@ -514,6 +514,17 @@ private struct SigningHistorySettingsTab: View {
 private struct CardDiagnosticsSettingsTab: View {
     @ObservedObject var vm: WorkspaceViewModel
     @ObservedObject var tokenMonitor: TokenMonitor
+    @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
+    @AppStorage("cacsignAmbientEnabled") private var ambientEnabled: Bool = true
+    @AppStorage("cacsignAmbientLevel") private var ambientLevel: Double = 1.0
+    @AppStorage("cacsignAmbientIntensity") private var ambientIntensityRaw: String = VaultAmbientIntensity.balanced.rawValue
+
+    private var ambientIntensityBinding: Binding<VaultAmbientIntensity> {
+        Binding(
+            get: { VaultAmbientIntensity(rawValue: ambientIntensityRaw) ?? .balanced },
+            set: { ambientIntensityRaw = $0.rawValue }
+        )
+    }
 
     var body: some View {
         Form {
@@ -568,6 +579,25 @@ private struct CardDiagnosticsSettingsTab: View {
                         .padding(.vertical, 2)
                     }
                 }
+            }
+
+            Section("Appearance") {
+                VaultAmbientControls(
+                    enabled: $ambientEnabled,
+                    level: $ambientLevel,
+                    intensity: ambientIntensityBinding,
+                    accent: VaultFieldMood.ironbark.accentColor
+                )
+                Text("Subtle Metal perimeter halo driven strictly by local card status, reader consensus, macOS thermal state, and Reduce Motion. Turning it off tears down the Metal view. Zero network calls.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Privacy") {
+                Toggle("Auto-lock screen on sleep or user switch", isOn: $autoLockOnSleep)
+                Text("Hides the document workspace and ephemeral patient chip until unlocked. Shortcut: ⇧⌘L.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             Section("PKCS#11 Batch Mode") {
@@ -696,6 +726,8 @@ public struct VerifySignatureResultSheet: View {
             }
 
             Divider()
+
+            VaultConsensusSeal(state: .from(verifyResult: result))
 
             if !result.reader_problems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {

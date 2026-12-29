@@ -5,7 +5,7 @@ Bundles the standalone Python 3.12 runtime + pinned packages into Contents/Resou
 copies the cac-sign worker modules + bundled profiles into Contents/Resources/app,
 compiles the native SwiftUI/AppKit macOS application into Contents/MacOS/CACSign,
 generates CACSign.icns programmatically, writes bundle-receipt.json, and verifies
-strict inside-out ad-hoc code signing.
+strict inside-out code signing (Developer ID by default; pass --sign - for ad-hoc).
 """
 from __future__ import annotations
 
@@ -80,6 +80,21 @@ def read_project_version() -> str:
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
     return m.group(1) if m else "0.2.0"
+
+
+def default_signing_identity() -> str:
+    env_id = os.environ.get("CACSIGN_SIGN_IDENTITY", "").strip()
+    if env_id:
+        return env_id
+    out = subprocess.check_output(["security", "find-identity", "-v", "-p", "codesigning"], text=True)
+    for line in out.splitlines():
+        m = re.search(r'"(Developer ID Application: [^"]+)"', line)
+        if m:
+            return m.group(1)
+    raise RuntimeError(
+        "Missing 'Developer ID Application: ...' signing identity "
+        "(set CACSIGN_SIGN_IDENTITY or pass --sign - to explicitly allow ad-hoc)."
+    )
 
 
 def default_python() -> Path:
@@ -421,6 +436,8 @@ def build_app(
         }
         (resources_dir / "bundle-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         shutil.copyfile(ROOT / "README.md", resources_dir / "README.md")
+        run("chmod", "755", app)
+        run("chmod", "-R", "a+rX", app)
 
         sign_app_bundle(app, resources_dir, staging, sign_identity=sign_identity, use_timestamp=use_timestamp)
 
@@ -438,16 +455,18 @@ def main() -> None:
     parser.add_argument("output", type=Path, help="Destination .app path (e.g. build/CACSign.app)")
     parser.add_argument("--python", type=Path, default=default_python(), help="Source venv Python interpreter")
     parser.add_argument("--replace", action="store_true", help="Atomically replace an existing output .app")
-    parser.add_argument("--sign", default="-", help="Code signing identity ('-' for ad-hoc, or Developer ID Application)")
+    parser.add_argument("--sign", default=None, help="Code signing identity (defaults to CACSIGN_SIGN_IDENTITY or first local Developer ID Application cert; pass '-' for ad-hoc)")
     parser.add_argument("--no-timestamp", action="store_true", help="Omit RFC 3161 timestamp server call during Developer ID signing")
     parser.add_argument("--source-commit", default=None, help="Explicit git commit SHA when building from git archive")
     parser.add_argument("--notarization-note", default=None, help="Optional notarization note recorded in bundle-receipt.json")
     args = parser.parse_args()
+    os.umask(0o022)
+    identity = args.sign if args.sign is not None else default_signing_identity()
     build_app(
         args.output.expanduser().absolute(),
         args.python.expanduser().absolute(),
         replace=args.replace,
-        sign_identity=args.sign,
+        sign_identity=identity,
         use_timestamp=not args.no_timestamp,
         source_commit_override=args.source_commit,
         notarization_note=args.notarization_note,

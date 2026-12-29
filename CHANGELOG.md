@@ -27,6 +27,33 @@
   added under-line caption detection and shared-underline column splitting in
   `field_detection.py`; trimmed macOS 27 Vision OCR trailing-underscore bleed on
   scanned labels.
+- **Changes after an earlier signature are named:** the review and the CLI plan now
+  say which values were replaced after someone signed, with the old and new value
+  (a warning to acknowledge), and which blank boxes were filled in since (a note).
+- **Batch signing includes files with warnings:** `CACSign.app` lists every file's
+  warnings in one review, then signs them all. Before, such files were left out
+  without a word. The queue now says which files are left out, and why.
+- **Old versions can no longer be opened by mistake:** the installer kept two copies of each replaced app,
+  and macOS offered them in Spotlight and Open With. It now keeps one, named `CACSign.app.previous`, and
+  says when the open app is still the old version.
+- **After a batch, the app speaks for every file it signed:** the bar lists each signed file and
+  drags, reveals or emails all of them at once. Before, it named and offered only the file on
+  screen, so a batch of four looked like one.
+- **The page on screen is the signed copy:** after signing, the original was still drawn, without the
+  signature or the filled boxes. A page that can't be drawn now says so.
+- **Words hidden under something are a warning:** a black or white box, a picture or a stamp can cover
+  words that stay in the file. The review and the CLI plan now quote them, with SSN- and DoD-ID-length
+  numbers cut to the last four.
+- **Answers longer than their box are refused, never cut:** in a box drawn one cell per character, a
+  nine-digit answer in five cells showed five digits while the file kept all nine. The app now turns the
+  box red and says how many characters it holds; the CLI and agent tools refuse, even with `--force`.
+- **No flag where nothing changes:** a profile filling "x" over an applicant's "X" no longer
+  counts as replacing their answer. That asked for a review and kept the form out of batch
+  signing. The box is still filled and redrawn.
+- **Fewer false refusals:** a leftover mark deleting an object the file never had,
+  which Acrobat can write when it saves, is now a warning instead of "PDF readers do
+  not agree". Marks for objects that existed, are reused or are referred to are
+  still refused.
 - Sign with ink or CAC. `--save-ink` keeps the drawn signature from a PDF signed in
   Preview (0600, Application Support); `--ink` stamps it in the signature box in one
   incremental update, with the usual reader, revision and visual checks and a ledger

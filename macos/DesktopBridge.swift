@@ -368,8 +368,12 @@ public actor DesktopBridge {
     }
 
     public func inspect(paths: [String]) async throws -> [InspectedDocument] {
-        let resp: InspectBatchResponse = try await request(op: "inspect", params: ["paths": paths])
-        return resp.documents
+        try await inspectBatch(paths: paths).documents
+    }
+
+    /// Several files: the ones that opened, plus a reason for each one that did not.
+    public func inspectBatch(paths: [String]) async throws -> InspectBatchResponse {
+        try await request(op: "inspect", params: ["paths": paths])
     }
 
     public func fillCopy(
@@ -396,7 +400,8 @@ public actor DesktopBridge {
         fields: [String]? = nil,
         page: Int?,
         box: [Double]?,
-        opensc: Bool
+        opensc: Bool,
+        expectSHA256: String? = nil
     ) async throws -> PrepareResult {
         var params: [String: Any] = [
             "pdf_path": pdfPath,
@@ -412,6 +417,7 @@ public actor DesktopBridge {
             params["fields"] = fields
         }
         if field == nil { params["field"] = NSNull() }
+        if let expectSHA256 { params["expect_sha256"] = expectSHA256 }
         return try await request(op: "prepare", params: params)
     }
 

@@ -45,12 +45,17 @@ From a checkout with `.venv` synced, build and install the self-contained native
 ./scripts/install_macos_app.sh --rebuild
 ```
 
+The version it replaces is kept at `~/Library/Application Support/CACSign/Previous/<id>/CACSign.app.previous`.
+The name keeps Spotlight and Open With from offering an old version. To go back, quit CACSign and move the
+new app aside, then run `ditto <that folder> /Applications/CACSign.app`. An app that is already open keeps
+running the old version until you quit it; the installer says so.
+
 `CACSign.app` replaces the local browser tab with a native macOS workspace:
-- **Single-row toolbar & progressive disclosure:** One compact top bar with a live `CryptoTokenKit` CAC status pill (`CAC Ready` / `No CAC` + expiry and DoD Root CA trust check), drawing tools (`Select`, `Text`, `Check`, `Sig`), zoom, a `Fill ▾` menu (`Fill Matched ⌘K`, ephemeral RAM patient paste `⇧⌘V`, on-device `Suggest from Note…`, `Remember Form Profile…`, persona switcher, `Save Filled Copy ⌘S`), and one primary **Review & Sign…** button. The Queue sidebar (`⌘\`) opens automatically at 2+ files, and the Inspector (`⌘I`) opens automatically for multi-signature forms or warnings.
+- **Single-row toolbar & progressive disclosure:** One compact top bar with a live `CryptoTokenKit` CAC status pill (`CAC Ready` / `No CAC` + expiry and DoD Root CA trust check), drawing tools (`Select`, `Text`, `Check`, `Sig`), zoom, `Next Blank Field ⌘]` (Form menu), a `Fill ▾` menu (`Fill Matched ⇧⌘K`, ephemeral RAM patient paste `⇧⌘V`, on-device `Suggest from Note…`, `Remember Form Profile…`, persona switcher, `Save Filled Copy ⌘S`), and one primary **Review & Sign…** button. The Queue sidebar (`⌘\`) opens automatically at 2+ files, and the Inspector (`⌘I`) opens automatically for multi-signature forms or warnings.
 - **Smart multi-signature checklist & single-pass signing:** Automatically reads text around unlabeled `/Sig` fields to label each slot, flag other-party/staff lines as unchecked by default, pair adjacent Grant/Deny consent lines as mutually exclusive radio choices, and sign all selected slots sequentially in one verified pass (`--fields` in CLI, multi-box preview in app).
 - **Native rubber-band box drawing & 4-corner resize:** Drag with the `Sig`, `Text`, or `Check` tool (crosshair cursor, live point dimensions, `Esc` to cancel) to draw an exact box down to `48×18 pt` (or single-click for a default box), then drag to move or use any of the 4 corner handles to resize smoothly.
 - **Multi-persona Settings (`⌘,`):** Manage multiple signer personas synced atomically (`0600`) to `~/Library/Application Support/cac-sign/identity.json`, browse and verify entries in your signing ledger (`ledger.jsonl`), manage reusable form profiles, save/remove an ink signature, and run LibreOffice / OpenSC / Keychain diagnostics.
-- **Post-sign handoff:** Drag the verified `*_signed.pdf` pill directly into an upload box, preview with Quick Look, reveal in Finder, **Sign Another Field…** on the signed output, or open an unsent email draft (`NSSharingService`, never auto-sends).
+- **Post-sign handoff:** Drag the verified `*_signed.pdf` pill directly into an upload box, preview with Quick Look, reveal in Finder, **Sign Another Field…** on the signed output, or open an unsent email draft (`NSSharingService`, never auto-sends). After a batch, the bar lists every signed file and drags, reveals or emails them all. The page on screen is the signed copy.
 - **Finder Services, CLI & Local Agent Tools:** Registers native `CAC Sign…` and `CAC Sign` Finder Services, ships the full `cac-sign` CLI, and exposes zero-network, no-signing agent tools (`cac-sign --tool` for compact shell/local-model workflows and `cac-sign --mcp` for stdio MCP clients).
 
 ## Install (CLI & Web Fallback)
@@ -232,22 +237,27 @@ are kept when you update.
   unknown sender matters, open your signed copy in Acrobat too. That goes double for
   PDFs with layers: the review draws them with Apple's renderer alone, and some layer
   settings are left to each viewer, so a layered PDF always asks you to check it in
-  Acrobat first.
+  Acrobat first. One harmless leftover only warns: a mark that deletes an object the
+  file never had, which Acrobat can write when it saves.
 - **Something is hidden on screen but prints**: an annotation flagged that way,
   layers switched off, or a box shown only on screen that covers printed text. You
   would be signing content you never saw.
 - **The applicant has not signed yet**, when the profile requires it.
 - **The document is certified "no changes allowed"**, or the field is locked by a
   signature.
+- **An answer is longer than its box holds.** Nothing is cut to fit: a box drawn one
+  cell per character would show only part of what the file keeps. Shorten the answer.
 - **The field is read-only**, or **the output already exists.**
 
 In Terminal, `--force` overrides the first three (after you have checked the file in
-Acrobat) and the last two. The applicant check, locked fields and certified
-documents can never be forced. The Finder actions never force anything.
+Acrobat) and the last two. The applicant check, locked fields, certified documents
+and answers that don't fit can never be forced. The Finder actions never force anything.
 
 Some files are signable but may look different elsewhere: Acrobat scripts that can
-reformat values, a form that asks viewers to redraw its fields, or page areas outside
-what viewers show. The plan says so in a `WARNING:` line, and the review page won't
+reformat values, a form that asks viewers to redraw its fields, page areas outside
+what viewers show, or words hidden under a box, picture or stamp (quoted, with long ID
+numbers cut to the last four). A cover with a pattern can still get past that last check.
+The plan says so in a `WARNING:` line, and the review page won't
 sign until you tick that you've read the warning.
 
 After writing, it checks that every signature is intact, that the new signature

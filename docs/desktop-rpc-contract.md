@@ -25,6 +25,8 @@ Shared Phase 0 interface contract between:
 ### `inspect`
 - Request: `{"op": "inspect", "paths": ["/abs/a.pdf", "/abs/b.docx"]}`
 - Response `data`: `{"documents": [InspectedDocument]}`
+  - With two or more paths, also returns `"failed": [{"file": "b.pdf", "error": "..."}]`: a file that
+    can't be read is reported there and the others still open. A single path raises its own error.
   - Converts `.docx` via `document_inputs.pdf_input` first.
   - Each `InspectedDocument`:
     ```json

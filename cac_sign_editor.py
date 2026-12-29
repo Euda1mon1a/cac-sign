@@ -58,7 +58,7 @@ sys.path.insert(0, HERE)
 import cac_sign  # noqa: E402
 from cac_sign_finder import run_cli  # noqa: E402
 from cac_signing import verify_signatures  # noqa: E402
-from pdf_readers import _differs, reader_problems, render_page, viewer_warnings  # noqa: E402
+from pdf_readers import _differs, reader_problems, render_page, signed_change_notes, viewer_warnings  # noqa: E402
 
 PAGE_HTML = os.path.join(HERE, "editor.html")
 IDLE_SECONDS = 600           # the open page pings every 60 s, so this only ends abandoned sessions
@@ -223,7 +223,7 @@ def _form_model(path, profiles, identity, disagree):
     identity = cac_sign.load_identity() if identity is None else identity
     geo, annot_page = page_geometry(path)
     warnings = viewer_warnings(path)
-    notes = list(warnings)
+    notes = list(warnings) + signed_change_notes(path)
     with open(path, "rb") as f:
         r = PdfFileReader(f, strict=False)
         acro = cac_sign._get(r.root, "/AcroForm")
@@ -356,6 +356,9 @@ def _sets(model, values):
         f = kinds.get(name)
         if f is None or not f["editable"] or f["kind"] == "signature" or f["readonly"] or f["locked"]:
             return None, f'"{name}" is not a field this page can fill.'
+        too_long = cac_sign.over_limit(f.get("label") or name, f["kind"], f.get("maxlen"), value)
+        if too_long:
+            return None, too_long
         argv += ["--set", f"{name}={_cli_value(f['kind'], value)}"]
     return argv, None
 
@@ -526,6 +529,11 @@ def _say_value(f, v):
     return str(v) if v not in (None, "") else "(blank)"
 
 
+def _same_words(old, new):
+    """Equal give or take case and spacing: "X" on the form, "x" in the profile."""
+    return " ".join(str(old).split()).casefold() == " ".join(str(new).split()).casefold()
+
+
 def describe_changes(model, values):
     """Every edit the signer is about to sign, with plain-language flags for the surprising ones.
 
@@ -543,9 +551,12 @@ def describe_changes(model, values):
         if f is None:
             continue
         flags = []
-        if not _blank(f, f["value"]):
-            flags.append("replaces what the form already had")
         in_profile = prof is not None and name in prof
+        # A profile writing "x" over "X" is not a surprise. It is still written, not skipped: the stored
+        # value says nothing about what the box draws, and writing it redraws the box.
+        restated = in_profile and f["kind"] == "text" and _same_words(f["value"], new)
+        if not _blank(f, f["value"]) and not restated:
+            flags.append("replaces what the form already had")
         w = f["widgets"][0] if f["widgets"] else None
         if w and not in_profile:
             for page, top, signer in signed_areas:
@@ -570,6 +581,9 @@ def prepare(path, request, stage_dir, extra_args=()):
         _remove(snap, stage)
         return {"ok": False, "text": text}, None
 
+    expected = request.get("expect_sha256")
+    if expected is not None and expected != snap_sha:
+        return fail("The file changed after it was opened, so it was not signed. Close it and open it again.")
     model = form_model(snap)
     if model["blocked"]:
         return fail(model["blocked"])

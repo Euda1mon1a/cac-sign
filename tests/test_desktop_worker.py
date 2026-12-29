@@ -342,6 +342,28 @@ def test_inspect_acroform_radio_choice_normalization_and_flat_pdf(acroform_pdf, 
         worker.close()
 
 
+def test_inspect_opens_the_good_files_and_names_the_bad_ones(tmp_path, acroform_pdf, flat_pdf):
+    locked, damaged = tmp_path / "locked.pdf", tmp_path / "damaged.pdf"
+    with pikepdf.open(flat_pdf) as pdf:
+        pdf.save(locked, encryption=pikepdf.Encryption(user="synthetic", owner="synthetic"))
+    damaged.write_bytes(b"%PDF-1.4\nnot a pdf\n")
+    worker = cac_sign_desktop.DesktopWorker()
+    try:
+        res = _rpc(worker, {"op": "inspect", "paths": [str(p) for p in (acroform_pdf, locked, damaged, flat_pdf)]})
+        assert res["ok"] is True
+        opened = [d["pdf_path"] for d in res["data"]["documents"]]
+        assert opened == [str(acroform_pdf), str(flat_pdf)]
+        failed = {f["file"]: f["error"] for f in res["data"]["failed"]}
+        assert set(failed) == {"locked.pdf", "damaged.pdf"}
+        assert "password" in failed["locked.pdf"]
+        assert str(tmp_path) not in " ".join(failed.values())
+
+        alone = _rpc(worker, {"op": "inspect", "paths": [str(locked)]})  # one file still fails as before
+        assert alone["ok"] is False and "password" in alone["error"]
+    finally:
+        worker.close()
+
+
 def test_prepare_commit_verify_fill_copy_and_ledger(acroform_pdf, synth_p12):
     worker = cac_sign_desktop.DesktopWorker()
     try:

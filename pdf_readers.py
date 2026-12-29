@@ -10,20 +10,25 @@ screen something it prints: the review shows the screen view, and a printout is
 what gets filed.
 """
 from __future__ import annotations
-import functools, hashlib, io, os
+import contextvars, functools, hashlib, io, os, re
 
 import cac_sign
+
+
+def _screen_view(source):
+    """The PDF (a path or its bytes) with every on-screen annotation drawn into the page."""
+    import pikepdf
+    with pikepdf.open(io.BytesIO(source) if isinstance(source, bytes) else source) as pdf:
+        pdf.flatten_annotations("screen")  # in memory only; the file is never rewritten
+        buf = io.BytesIO()
+        pdf.save(buf)
+    return buf.getvalue()
 
 
 @functools.lru_cache(maxsize=8)
 def _flattened(path, *stat_key):
     """The PDF with every on-screen annotation drawn into the page, as other viewers show it."""
-    import pikepdf
-    with pikepdf.open(path) as pdf:
-        pdf.flatten_annotations("screen")  # in memory only; the file is never rewritten
-        buf = io.BytesIO()
-        pdf.save(buf)
-    return buf.getvalue()
+    return _screen_view(path)
 
 
 def _cg_doc(data):
@@ -33,10 +38,9 @@ def _cg_doc(data):
     return Quartz.CGPDFDocumentCreateWithProvider(provider)
 
 
-def _render(doc, index, scale):
-    """PNG of one page of a CoreGraphics document (page content only; CG draws no annotations)."""
+def _draw(doc, index, scale, paper=(1, 1, 1)):
+    """One page of a CoreGraphics document drawn on `paper` (red, green, blue), as a bitmap context."""
     import Quartz
-    from Foundation import NSMutableData
     page = Quartz.CGPDFDocumentGetPage(doc, index + 1)
     if page is None:
         raise IndexError("no such page")
@@ -47,12 +51,30 @@ def _render(doc, index, scale):
     W, H = int(w * scale), int(h * scale)
     ctx = Quartz.CGBitmapContextCreate(None, W, H, 8, 0, Quartz.CGColorSpaceCreateDeviceRGB(),
                                        Quartz.kCGImageAlphaPremultipliedLast)
-    Quartz.CGContextSetRGBFillColor(ctx, 1, 1, 1, 1)
+    Quartz.CGContextSetRGBFillColor(ctx, *paper, 1)
     Quartz.CGContextFillRect(ctx, ((0, 0), (W, H)))
     Quartz.CGContextScaleCTM(ctx, scale, scale)
     Quartz.CGContextConcatCTM(ctx, Quartz.CGPDFPageGetDrawingTransform(page, Quartz.kCGPDFCropBox,
                                                                        ((0, 0), (w, h)), 0, True))
     Quartz.CGContextDrawPDFPage(ctx, page)
+    return ctx
+
+
+def _page_image(doc, index, scale, paper=(1, 1, 1)):
+    """One page as an RGB image, without the trip through PNG that `_render` makes."""
+    import Quartz
+    from PIL import Image
+    drawn = Quartz.CGBitmapContextCreateImage(_draw(doc, index, scale, paper))
+    size = Quartz.CGImageGetWidth(drawn), Quartz.CGImageGetHeight(drawn)
+    pixels = bytes(Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(drawn)))
+    return Image.frombytes("RGBA", size, pixels, "raw", "RGBA", Quartz.CGImageGetBytesPerRow(drawn)).convert("RGB")
+
+
+def _render(doc, index, scale):
+    """PNG of one page of a CoreGraphics document (page content only; CG draws no annotations)."""
+    import Quartz
+    from Foundation import NSMutableData
+    ctx = _draw(doc, index, scale)
     out = NSMutableData.data()
     dest = Quartz.CGImageDestinationCreateWithData(out, "public.png", 1, None)
     Quartz.CGImageDestinationAddImage(dest, Quartz.CGBitmapContextCreateImage(ctx), None)
@@ -548,6 +570,317 @@ def _screen_print_problems(pdf):
     return out
 
 
+# ---------- a deletion mark for an object that never existed ----------
+
+_IGNORED_MARKS = contextvars.ContextVar("cac_sign_ignored_marks", default=frozenset())
+
+
+def _phantom_marks(reader):
+    """Object numbers an update marks deleted (next generation 0) although the file never has them.
+
+    Acrobat's incremental saves leave these behind. pyHanko's strict parser refuses every one, because
+    the spec doesn't say what a later reuse would mean. Only a number no revision defines and nothing
+    refers to is returned: every reader sees the same nothing there.
+    """
+    from pyhanko.pdf_utils import generic
+    sections = []
+    for rev in range(reader.xrefs.total_revisions):
+        data = reader.xrefs.get_xref_data(rev)
+        sections.append([data] + ([data.hybrid.xref_data] if data.hybrid is not None else []))
+    marked = {n for parts in sections[1:] for d in parts for n, gen in d.freed.items() if gen == 0}
+    marked -= {n for parts in sections for d in parts for n in (*d.standard_xrefs, *d.xrefs_in_objstm)}
+    if not marked:
+        return frozenset()
+    used = set()
+
+    def visit(obj):
+        if isinstance(obj, generic.IndirectObject):
+            used.add(obj.idnum)
+        elif isinstance(obj, dict):
+            for k in obj:
+                visit(obj.raw_get(k))
+        elif isinstance(obj, list):
+            for i in range(len(obj)):
+                visit(obj.raw_get(i))
+    for rev, parts in enumerate(sections):
+        visit(reader.trailer.flatten(rev))
+        for d in parts:
+            for num, gen in [(n, g) for n, (g, _) in d.standard_xrefs.items()] + [(n, 0) for n in d.xrefs_in_objstm]:
+                visit(reader.get_object(generic.Reference(num, gen, reader), revision=rev))
+    return frozenset(marked - used)
+
+
+def _install_mark_filter():
+    """Let pyHanko's strict check skip the marks in _IGNORED_MARKS (none, unless _strict_reader sets some)."""
+    from pyhanko.pdf_utils import xref
+    check = xref._check_freed_refs
+    if getattr(check, "cac_sign", False):
+        return
+
+    def filtered(ix, section, all_sections):
+        freed, ignore = section.xref_data.freed, _IGNORED_MARKS.get()
+        skipped = {n: gen for n, gen in freed.items() if ix > 0 and gen == 0 and n in ignore}
+        for n in skipped:
+            del freed[n]
+        try:
+            check(ix, section, all_sections)
+        finally:
+            freed.update(skipped)
+    filtered.cac_sign = True
+    xref._check_freed_refs = filtered
+
+
+def _strict_reader(data):
+    """(pyHanko's strict reader, phantom deletion marks it was told to skip). Every other rule stays on."""
+    from pyhanko.pdf_utils.misc import PdfStrictReadError
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    try:
+        return PdfFileReader(io.BytesIO(data), strict=True), frozenset()
+    except PdfStrictReadError as e:
+        if "free xref with next generation 0" not in str(e):
+            raise
+        marks = _phantom_marks(PdfFileReader(io.BytesIO(data), strict=False))
+        if not marks:
+            raise
+        _install_mark_filter()
+        token = _IGNORED_MARKS.set(marks)
+        try:
+            return PdfFileReader(io.BytesIO(data), strict=True), marks
+        finally:
+            _IGNORED_MARKS.reset(token)
+
+
+# ---------- what changed after someone signed ----------
+
+def _short(v):
+    v = " ".join(str(v).split())
+    return v if len(v) <= 40 else v[:39] + "\u2026"
+
+
+def changed_since_signed(path):
+    """Per earlier signature, the boxes whose value is no longer what that person signed.
+
+    [{"field", "signer", "when", "changed": [(name, then, now)], "filled": [name]}]. `filled` boxes were
+    blank when they signed. The signature still verifies either way: PDF lets boxes be filled in later.
+    """
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    blank, out = (None, "", "/Off"), []
+
+    def values(root):
+        acro = cac_sign._get(root, "/AcroForm")
+        fields = cac_sign.walk_fields(acro) if acro is not None else {}
+        return {n: ("" if f.value in blank else str(f.value)) for n, f in fields.items()
+                if f.kind not in ("signature", "button")}
+    with open(path, "rb") as f:
+        r = PdfFileReader(f, strict=False)
+        sigs = [s for s in r.embedded_signatures if s.signed_revision < r.xrefs.total_revisions - 1]
+        if not sigs:
+            return out
+        info = {s["field"]: s for s in cac_sign.verify_signatures(path)}
+        now = values(r.root)
+        for s in sigs:
+            then = values(r.get_historical_root(s.signed_revision))
+            diff = [(n, then.get(n, ""), v) for n, v in now.items() if v != then.get(n, "")]
+            if diff:
+                who = info.get(s.field_name, {})
+                out.append({"field": s.field_name, "when": who.get("when", "?"),
+                            "signer": re.sub(r"\.\d{10}$", "", str(who.get("signer", "?"))),
+                            "changed": [d for d in diff if d[1]], "filled": [d[0] for d in diff if not d[1]]})
+    return out
+
+
+def _signed_change_warnings(path):
+    out = []
+    for s in changed_since_signed(path):
+        if s["changed"]:
+            what = "; ".join(f'"{n}" was "{_short(a)}", now ' + (f'"{_short(b)}"' if b else "blank")
+                             for n, a, b in s["changed"][:6])
+            more = len(s["changed"]) - 6
+            out.append(f'Changed after {s["signer"]} signed ({s["when"]}): {what}' +
+                       (f"; and {more} more" if more > 0 else "") +
+                       ". That signature covers the earlier values, not these.")
+    return out
+
+
+def signed_change_notes(path):
+    """Boxes that were blank when an earlier signer signed and are filled now: ordinary, but worth seeing."""
+    try:
+        return [f'Filled in after {s["signer"]} signed ({s["when"]}): ' + ", ".join(s["filled"][:8]) +
+                (f" and {len(s['filled']) - 8} more" if len(s["filled"]) > 8 else "") + "."
+                for s in changed_since_signed(path) if s["filled"]]
+    except Exception:
+        return []  # viewer_warnings already says the comparison could not be made
+
+
+# ---------- words the page hides ----------
+
+_WORD = re.compile(r"[^\W_]+")
+_PAINTS = {"f", "F", "f*", "B", "B*", "b", "b*", "S", "s"}  # fill or outline a shape
+_PAPERS = (255, 0, 255), (0, 255, 0)  # two unlike papers: no colour of ink can match both, white included
+_COVERED = "Words are hidden under something drawn on the page"
+
+
+def _words_only(data, pages):
+    """The PDF with every shape, line, picture and shading taken off `pages` (in memory), leaving the words."""
+    import pikepdf
+    with pikepdf.open(io.BytesIO(data)) as pdf:
+        done = set()
+
+        def words(stream, resources, depth=0):
+            kept = []
+            forms = resources.get("/XObject", {}) if resources is not None else {}
+            for ins in pikepdf.parse_content_stream(stream):
+                op = str(ins.operator)
+                if op in _PAINTS:  # end the path without painting it, so a clip set with it still applies
+                    ins = pikepdf.ContentStreamInstruction([], pikepdf.Operator("n"))
+                elif op in ("sh", "INLINE IMAGE"):
+                    continue
+                elif op == "Do":
+                    x = forms.get(str(ins.operands[0]))
+                    if x is None or str(x.get("/Subtype")) != "/Form":
+                        continue
+                    if x.objgen not in done:
+                        done.add(x.objgen)
+                        if depth > 32:
+                            raise ValueError("drawings nested too deeply")
+                        x.write(words(x, x.get("/Resources", resources), depth + 1))
+                kept.append(ins)
+            return pikepdf.unparse_content_stream(kept)
+        for i in pages:
+            page = pdf.pages[i]
+            page.obj.Contents = pdf.make_stream(words(page, page.resources))
+        out = io.BytesIO()
+        pdf.save(out)
+    return out.getvalue()
+
+
+def _ink(images, box):
+    """The colour drawn inside `box` on pages of `_PAPERS`, or None if nothing is."""
+    for paper, image in zip(_PAPERS, images):
+        def off(colour):
+            return sum(abs(a - b) for a, b in zip(colour, paper))
+        ink = max((c for _, c in _cut(image, box).getcolors(1 << 24)), key=off)
+        if off(ink) > 90:
+            return ink
+    return None
+
+
+def _cut(image, box):
+    l, t, r, b = box
+    l, t, r, b = max(int(l), 0), max(int(t), 0), min(int(r) + 1, image.width), min(int(b) + 1, image.height)
+    return image.crop((l, t, r, b)) if r > l and b > t else None
+
+
+def _word_middle(x, y, w, h):
+    """The band of a word that every letter and digit crosses. The full box is no good: a cover is often a
+    little shorter than the line, which leaves a strip of paper above it."""
+    if h > 1.8 * w and h > 12:  # words running up the page
+        return x + 0.35 * w, y, x + 0.65 * w, y + h
+    return x, y + 0.32 * h, x + w, y + 0.58 * h
+
+
+def _placed_words(page, text):
+    """[(match in `text`, PDF-space rect of its middle)] for the words PDFKit finds on a page. Leaves out words
+    under 4 pt high (form software tags) and off the visible page (the crop-box warning covers those)."""
+    import Quartz
+    crop = page.boundsForBox_(Quartz.kPDFDisplayBoxCropBox)
+    out, start, seen = [], 0, 0
+    for m in _WORD.finditer(text):
+        start += len(text[seen:m.start()].encode("utf-16-le")) // 2  # NSString counts UTF-16 units
+        seen = m.start()
+        sel = page.selectionForRange_((start, len(m.group().encode("utf-16-le")) // 2))
+        if sel is None:
+            continue
+        b = sel.boundsForPage_(page)
+        if b.size.width > 0 and b.size.height >= 4 and Quartz.CGRectIntersectsRect(b, crop):
+            out.append((m, _word_middle(b.origin.x, b.origin.y, b.size.width, b.size.height)))
+    return out
+
+
+@functools.lru_cache(maxsize=4)
+def _covered_words(source, scale=2.0):
+    """{page index: [text]} of words in the file (its bytes) that something drawn on the page hides.
+
+    A word is a suspect when the page shows one flat colour where its letters should be. It counts when the
+    same words, drawn alone, do have ink there, in a colour that would show against that flat colour: so
+    something is on top. Words in the colour of the paper are left out (form software and e-signing services
+    leave tags like that), and so are a scan's invisible text layer and words cut off by their own box.
+    Known gap: a patterned cover is not one flat colour, so it is not caught."""
+    import Quartz
+    from Foundation import NSData
+    view = _screen_view(source)
+    cg = _cg_doc(view)
+    doc = Quartz.PDFDocument.alloc().initWithData_(NSData.dataWithBytes_length_(view, len(view)))
+    if cg is None or doc is None:
+        raise ValueError("Apple's PDF reader could not open it")
+    texts, suspects, out = {}, {}, {}
+    for i in range(doc.pageCount()):
+        page = doc.pageAtIndex_(i)
+        texts[i] = str(page.string() or "")
+        words = _placed_words(page, texts[i])
+        if not words:
+            continue
+        image = _page_image(cg, i, scale)
+        for (m, _), box in zip(words, _boxes_in_render(cg, i, [r for _, r in words], scale)):
+            middle = _cut(image, box)
+            if middle is None:
+                continue
+            shades = middle.getextrema()
+            if max(hi - lo for lo, hi in shades) <= 6:
+                suspects.setdefault(i, []).append((m, box, [lo for lo, _ in shades]))
+    if not suspects:
+        return out
+    alone = _cg_doc(_words_only(view, suspects))
+    for i, words in suspects.items():
+        images, spans = [_page_image(alone, i, scale, [v / 255 for v in paper]) for paper in _PAPERS], []
+        for m, box, shown in words:
+            ink = _ink(images, box)
+            if ink is None:
+                continue  # nothing is drawn there: an invisible text layer, or words cut off by their box
+            # Same colour as what is there: tag text on white paper, but black words under a black box.
+            if max(abs(a - b) for a, b in zip(ink, shown)) <= 48 and min(shown) >= 207:
+                continue
+            if spans and not _WORD.search(texts[i][spans[-1][1]:m.start()]):
+                spans[-1][1] = m.end()
+            else:
+                spans.append([m.start(), m.end()])
+        found = [" ".join(texts[i][a:b].split()) for a, b in spans]
+        found = [f for f in found if sum(c.isalnum() for c in f) > 1]
+        if found:
+            out[i] = found
+    return out
+
+
+def _mask_ids(text):
+    """SSN- and DoD-ID-length numbers cut to their last four: a warning can end up in a log or an agent's view."""
+    def last4(m):
+        keep = len(re.sub(r"\D", "", m.group())) - 4
+        return re.sub(r"\d", lambda d, n=iter(range(99)): "\u2022" if next(n) < keep else d.group(), m.group())
+    return re.sub(r"\d(?:[ ./\u2010-\u2015-]?\d){8,}", last4, text)
+
+
+def unquoted(warnings):
+    """The same warnings for an agent or a log: hidden words may be exactly what someone meant to remove."""
+    return [_COVERED + ". Open the file in CACSign to see them." if w.startswith(_COVERED) else w for w in warnings]
+
+
+def _covered_word_warnings(path):
+    try:
+        import Quartz  # noqa: F401
+    except ImportError:  # not a Mac: nothing here can draw the page
+        return []
+    with open(path, "rb") as f:
+        hidden = _covered_words(f.read())
+    if not hidden:
+        return []
+    quotes = [(i, _short(_mask_ids(text))) for i, found in sorted(hidden.items()) for text in found]
+    more = len(quotes) - 4
+    return [_COVERED + ": " +
+            "; ".join(f'"{text}" (page {i + 1})' for i, text in quotes[:4]) +
+            (f"; and {more} more" if more > 0 else "") +
+            ". You can't see them here, but they are in what you sign, and anyone can copy them out of the file."]
+
+
 def viewer_warnings(path):
     """Things other viewers may show differently, in a file that is otherwise consistent.
 
@@ -601,13 +934,28 @@ def viewer_warnings(path):
         if cropped:
             out.append(f"Part of page {', '.join(map(str, cropped[:5]))} lies outside the area viewers show "
                        "(its crop box), so anything there is not shown here but is in what you sign.")
+    try:
+        with open(path, "rb") as f:
+            marks = _strict_reader(f.read())[1]
+    except Exception:
+        marks = ()  # reader_problems refuses the file and says why
+    if marks:
+        out.append(f"This file marks object {', '.join(map(str, sorted(marks)[:5]))} as deleted, but never had it. "
+                   "Acrobat can leave this behind when it saves. Nothing on the page uses it.")
+    try:
+        out += _signed_change_warnings(path)
+    except Exception as e:
+        out.append(f"Could not compare this form with what earlier signers signed ({type(e).__name__}).")
+    try:
+        out += _covered_word_warnings(path)
+    except Exception as e:
+        out.append(f"Could not check this file for words hidden under something ({type(e).__name__}).")
     return out
 
 
 @functools.lru_cache(maxsize=8)
 def _reader_problems(path, *stat_key):
     import pikepdf
-    from pyhanko.pdf_utils.reader import PdfFileReader
     try:
         import Quartz
     except ImportError:  # not a Mac: no CoreGraphics to compare against
@@ -647,7 +995,7 @@ def _reader_problems(path, *stat_key):
     if warnings or syntax:
         problems.append("qpdf had to repair it or found errors (" + "; ".join(warnings + syntax)[:240] + ")")
     try:
-        r = PdfFileReader(io.BytesIO(data), strict=True)
+        r = _strict_reader(data)[0]
         pages = _pyhanko_pages(r)
         h_annots = []
         for pg in pages:

@@ -411,7 +411,14 @@ private func testAdvisoryFillController() async throws {
         eligibleFields: eligible
     )
     check(sanitized.count == 1, "Only valid eligible text field should survive sanitization")
-    check(sanitized[0].suggestedText.count <= 24, "maxlen must be respected")
+    check(sanitized[0].suggestedText == "Acute ankle sprain, right lateral ligament", "a long suggestion must not be cut")
+    check(textField.overLimitNote(for: .text(sanitized[0].suggestedText)) == "42 characters, but this box holds 24. Shorten it.",
+          "a suggestion longer than its box must be flagged")
+    check(textField.overLimitNote(for: .text(String(repeating: "x", count: 24))) == nil, "an answer that just fits is fine")
+    let five = makeField(name: "Five", label: "Five", kind: "text", maxlen: 5)
+    check(five.overLimitNote(for: .text("ab\r\ncd")) != nil && five.overLimitNote(for: .text("ab\ncd")) == nil,
+          "line breaks count as they are stored, like the worker")
+    check(makeField(name: "Free", label: "Free", kind: "text").overLimitNote(for: .text("any length")) == nil, "no limit, no note")
 
     let placeholdersFiltered = AdvisoryFillController.sanitizeCandidates(
         [
@@ -687,6 +694,156 @@ private func testSignatureSlotSanitization() {
           "Must preserve deterministic other_party boundary")
 }
 
+private func testBlankFieldsInReadingOrder() {
+    func field(_ name: String, page: Int = 0, x: Double, y: Double, kind: String = "text",
+               required: Bool = false, readonly: Bool = false) -> FormFieldModel {
+        FormFieldModel(name: name, kind: kind, value: kind == "checkbox" ? .bool(false) : .text(""),
+                       widgets: [WidgetPlacement(page: page, box: [x, y, x + 0.2, y + 0.03])],
+                       readonly: readonly, required: required)
+    }
+    // Listed out of order; "Right" sits a hair higher than "Left" on the same printed row.
+    let fields = [
+        field("Page2", page: 1, x: 0.1, y: 0.1),
+        field("Right", x: 0.6, y: 0.300, required: true),
+        field("Left", x: 0.1, y: 0.302),
+        field("Optional box", x: 0.1, y: 0.5, kind: "checkbox"),
+        field("Required box", x: 0.1, y: 0.6, kind: "checkbox", required: true),
+        field("Office use", x: 0.1, y: 0.7, readonly: true)
+    ]
+    check(BlankFields.list(in: fields, values: [:]).map(\.name) == ["Left", "Right", "Required box", "Page2"],
+          "Blanks must be in reading order, without optional boxes or read-only fields")
+    let filled: [String: FormValue] = ["Left": .text("x"), "Page2": .text("x")]
+    check(BlankFields.next(after: "Left", in: fields, values: filled)?.name == "Right", "Next blank follows the current field")
+    check(BlankFields.next(after: "Page2", in: fields, values: filled)?.name == "Right", "Next blank must wrap to the top")
+    check(BlankFields.next(after: nil, in: [fields[2]], values: filled) == nil, "Nothing blank means no next field")
+
+    // A damaged PDF can put a field anywhere. That must neither crash the app nor lose a field.
+    let wild = [1e30, -1e30, .infinity, -.infinity, .nan].enumerated().map { field("Wild\($0.offset)", x: $0.element, y: $0.element) }
+    check(Set(BlankFields.list(in: wild + fields, values: [:]).map(\.name))
+          == Set(wild.map(\.name) + ["Left", "Right", "Required box", "Page2"]), "Off-page fields must still be listed")
+}
+
+private func testFileFailureSummaryNamesEachFile() {
+    let text = FileFailure.summary("signed", done: 2, of: 4, failures: [
+        FileFailure(file: "a.pdf", error: "FAIL  a.pdf  -- changed\n      kept for inspection: a.FAILED.pdf"),
+        FileFailure(file: "b.pdf", error: "")
+    ])
+    check(text == "Signed 2 of 4. Not signed: a.pdf (FAIL a.pdf -- changed kept for inspection: a.FAILED.pdf); b.pdf (no reason given).",
+          "Failure summary must name every file, got \(text)")
+}
+
+private func testSignedOutcomeSaysWhatWasDone() {
+    func sig(_ field: String, _ signer: String, ok: Bool = true) -> SignatureSummary {
+        SignatureSummary(field: field, signer: signer, when: "14 Oct 2026 09:30", ok: ok, detail: "")
+    }
+    let applicant = sig("Applicant", "DOE.JANE.Q.1234567890")
+    let advisor = sig("Advisor", "ROE.RICHARD.A.1000000002")
+
+    // Counter-signing: name the signature added now, not the applicant's earlier one.
+    let countersigned = SignedOutcome(mode: .cac, signatures: [applicant, advisor], signedBefore: ["Applicant"])
+    check(countersigned.kind == .verified && countersigned.signer == advisor.signer,
+          "Counter-signed form must name the new signer, got \(String(describing: countersigned.signer))")
+    check(countersigned.emailBody(fileName: "a.pdf").contains("CAC-signed PDF"), "CAC email draft must say CAC-signed")
+
+    // Ink is a picture: never verified, never CAC-signed, even over a form the applicant CAC-signed.
+    for existing in [[], [applicant]] {
+        let ink = SignedOutcome(mode: .ink, signatures: existing, signedBefore: ["Applicant"])
+        check(ink.kind == .ink && ink.signer == nil, "Ink must not borrow a digital signer's name")
+        check(!ink.headline.contains("Verified"), "Ink must not be called verified")
+        check(!ink.emailBody(fileName: "a.pdf").contains("CAC-signed"), "Ink email draft must not say CAC-signed")
+    }
+
+    let broken = SignedOutcome(mode: .cac, signatures: [applicant, sig("Advisor", "ROE", ok: false)], signedBefore: ["Applicant"])
+    check(broken.kind == .needsCheck, "A signature that does not check out must not read as verified")
+    check(SignedOutcome(mode: .cac, signatures: [], signedBefore: []).kind == .needsCheck, "No signatures found is not verified")
+    check(broken.emailBody(fileName: "a.pdf").contains("Not every digital signature in it verified"), "The email draft must carry the caveat")
+}
+
+private func testInkOverFailedSignatureSaysSo() {
+    let failed = SignatureSummary(field: "Applicant", signer: "DOE.JANE.Q.1234567890", when: "14 Oct 2026 09:30", ok: false, detail: "")
+    let ink = SignedOutcome(mode: .ink, signatures: [failed], signedBefore: ["Applicant"])
+    check(ink.needsCheck && ink.showsSeal && ink.signer == nil, "Ink over a failed signature needs a check and shows the seal")
+    check(ink.headline.contains("Ink") && ink.headline.contains("Existing Digital Signature Did Not Verify"), "Headline must say both, got \(ink.headline)")
+    let body = ink.emailBody(fileName: "a.pdf")
+    check(body.contains("existing digital signature in it did not verify") && !body.contains("CAC-signed"), "Email draft must say both, got \(body)")
+
+    // Over a good earlier signature, or none, the wording stays plain and never claims a check.
+    for earlier in [[], [SignatureSummary(field: "Applicant", signer: "DOE", when: "", ok: true, detail: "")]] {
+        let plain = SignedOutcome(mode: .ink, signatures: earlier, signedBefore: ["Applicant"])
+        check(!plain.needsCheck && !plain.showsSeal && plain.headline == "Signed with Ink (Not a Digital Signature)", "Plain ink wording changed")
+        check(!plain.bannerText(fileName: "a.pdf").lowercased().contains("verified"), "Ink banner must not say verified")
+    }
+}
+
+private func testNoNewSignatureIsNotVerified() {
+    func sig(_ field: String?) -> SignatureSummary {
+        SignatureSummary(field: field, signer: "DOE.JANE.Q.1234567890", when: "14 Oct 2026 09:30", ok: true, detail: "")
+    }
+    // Only the applicant's earlier signature is in the file, or one that can't be told from it.
+    for only in [sig("Applicant"), sig(nil)] {
+        let outcome = SignedOutcome(mode: .cac, signatures: [only], signedBefore: ["Applicant"])
+        check(!outcome.showsSeal, "A seal over the earlier signature would read as verified")
+        check(outcome.kind == .needsCheck && outcome.signer == nil, "No new signature must not read as verified or borrow a name")
+        check(!outcome.emailBody(fileName: "a.pdf").contains("CAC-signed"), "Email draft must not claim a CAC signature")
+        check(!outcome.bannerText(fileName: "a.pdf").contains("& verified"), "Banner must not say verified")
+    }
+    check(FileFailure.unverified(["a.pdf", "b.pdf"]).hasPrefix("Signed, not verified: a.pdf, b.pdf."), "A batch must name unverified files")
+}
+
+private func testBatchBarCoversEveryFile() {
+    func file(_ name: String, ok: Bool = true, mode: SignMode = .cac, next: String? = "Email it to RTS.") -> SignedBatch.File {
+        let sig = SignatureSummary(field: "Advisor", signer: "ROE.RICHARD.A.1000000002", when: "14 Oct 2026 09:30", ok: ok, detail: "")
+        return SignedBatch.File(
+            url: URL(fileURLWithPath: "/tmp/\(name)"),
+            outcome: SignedOutcome(mode: mode, signatures: mode == .cac ? [sig] : [], signedBefore: []),
+            nextStep: next
+        )
+    }
+    check(SignedBatch(files: []) == nil && SignedBatch(files: [file("a.pdf")]) == nil, "One file keeps its own bar")
+    guard let good = SignedBatch(files: [file("a.pdf"), file("b.pdf"), file("c.pdf", next: " ")]) else {
+        return check(false, "Three signed files are a batch")
+    }
+    check(good.headline == "3 Files Signed & Verified" && !good.needsCheck, "Batch headline must count every file, got \(good.headline)")
+    check(good.urls.map(\.lastPathComponent) == ["a.pdf", "b.pdf", "c.pdf"], "Reveal, drag and email must cover every file")
+    check(good.nextSteps == ["Email it to RTS."], "A shared next step is said once")
+    check(["a.pdf", "b.pdf", "c.pdf"].allSatisfy(good.emailBody.contains) && good.emailBody.contains("3 CAC-signed PDFs"),
+          "Batch email must name every file")
+
+    guard let mixed = SignedBatch(files: [file("a.pdf"), file("b.pdf", ok: false)]) else {
+        return check(false, "Two signed files are a batch")
+    }
+    check(mixed.needsCheck && mixed.headline == "2 Files Signed, 1 Not Verified", "The headline must count the bad file, got \(mixed.headline)")
+    check(!mixed.emailBody.contains("CAC-signed PDFs") && mixed.emailBody.contains("b.pdf (Signed, Not Verified)"),
+          "Batch email must carry the caveat on the right file")
+
+    let many = SignedBatch(files: (1...9).map { file("\($0).pdf", ok: $0 != 9) })
+    check(many?.listed().map(\.name) == ["9.pdf", "1.pdf", "2.pdf", "3.pdf", "4.pdf", "5.pdf"],
+          "A long list must still show the file to check")
+    check(good.listed().count == 3, "A short list shows every file")
+
+    let ink = SignedBatch(files: [file("a.pdf"), file("b.pdf", mode: .ink)])
+    check(ink?.headline == "2 Files Signed" && ink?.emailBody.contains("CAC-signed") == false, "Ink must not be called verified or CAC-signed")
+}
+
+private func testBatchSignsOnlyWhatWasShown() throws {
+    func covered(_ warnings: [String], flags: [String]? = nil, needsAck: Bool, seen: [String]) throws -> Bool {
+        var obj: [String: Any] = ["ready": true, "warnings": warnings, "needs_ack": needsAck]
+        if let flags { obj["changes"] = [["name": "Title", "from": "A", "to": "B", "flags": flags]] }
+        return try JSONDecoder().decode(PrepareResult.self, from: JSONSerialization.data(withJSONObject: obj))
+            .isCovered(bySeenWarnings: seen)
+    }
+    let clean = try covered([], needsAck: false, seen: [])
+    let filled = try covered([], flags: [], needsAck: false, seen: [])
+    let shown = try covered(["w1"], needsAck: true, seen: ["w1", "w2"])
+    check(clean && filled && shown, "Clean files, ordinary fills and shown warnings can be batch signed")
+    let unseen = try covered(["w1"], needsAck: true, seen: [])
+    let new = try covered(["w1", "new"], needsAck: true, seen: ["w1"])
+    check(!unseen && !new, "A warning the signer was not shown must not be signed")
+    let flagged = try covered(["w1"], flags: ["replaces a value"], needsAck: true, seen: ["w1"])
+    let unexplained = try covered([], needsAck: true, seen: [])
+    check(!flagged && !unexplained, "A flagged edit needs its own review")
+}
+
 private func testDisplayBoxRubberBandAndResize() {
     let page = CGSize(width: 612, height: 792)
 
@@ -778,6 +935,13 @@ struct NativeMacOSTests {
         try await testAdvisoryFillController()
         testSignatureSlotSanitization()
         testDisplayBoxRubberBandAndResize()
+        testSignedOutcomeSaysWhatWasDone()
+        testInkOverFailedSignatureSaysSo()
+        testNoNewSignatureIsNotVerified()
+        try testBatchSignsOnlyWhatWasShown()
+        testBatchBarCoversEveryFile()
+        testFileFailureSummaryNamesEachFile()
+        testBlankFieldsInReadingOrder()
         try testServicesProvider()
         try await testDesktopBridge()
         try testMakeIcon(worktreeRoot: worktreeRoot)

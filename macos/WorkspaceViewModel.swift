@@ -19,6 +19,7 @@ public struct DocumentSession: Identifiable, Equatable {
     public var placedSignature: SuggestedSignatureBox?
     public var signedOutputURL: URL?
     public var signedSummaries: [SignatureSummary]
+    public var signedMode: SignMode
     public var lastStatusText: String?
     public var undoStack: [UndoSnapshot]
     public var redoStack: [UndoSnapshot]
@@ -56,6 +57,7 @@ public struct DocumentSession: Identifiable, Equatable {
         }
         self.signedOutputURL = nil
         self.signedSummaries = []
+        self.signedMode = .cac
         self.lastStatusText = nil
         self.undoStack = []
         self.redoStack = []
@@ -73,6 +75,7 @@ public struct DocumentSession: Identifiable, Equatable {
         lhs.placedSignature == rhs.placedSignature &&
         lhs.signedOutputURL == rhs.signedOutputURL &&
         lhs.signedSummaries == rhs.signedSummaries &&
+        lhs.signedMode == rhs.signedMode &&
         lhs.lastStatusText == rhs.lastStatusText &&
         lhs.undoStack.count == rhs.undoStack.count &&
         lhs.redoStack.count == rhs.redoStack.count
@@ -111,20 +114,44 @@ public struct DocumentSession: Identifiable, Equatable {
         }
     }
 
+    /// How the output was signed, for the post-sign bar and the email draft.
+    public var signedOutcome: SignedOutcome {
+        SignedOutcome(
+            mode: signedMode,
+            signatures: signedSummaries,
+            signedBefore: fieldsSignedBefore
+        )
+    }
+
+    /// The page on screen: the signed copy once there is one. The original would look unsigned and unfilled.
+    public var displayedPDFURL: URL {
+        signedOutputURL ?? URL(fileURLWithPath: inspected.pdf_path)
+    }
+
+    /// Fields that already held a signature when the source was opened. Signing writes a new file, so
+    /// this stays the state before signing.
+    public var fieldsSignedBefore: Set<String> {
+        Set(signatureFields.filter { $0.signature != nil }.map(\.name))
+    }
+
     public var remainingUnsignedSignatureCount: Int {
         let doneNames = Set(signedSummaries.map(\.field))
         return unsignedSignatureFields.filter { !doneNames.contains($0.name) }.count
     }
 
-    public var isReadyForBatchWithoutAck: Bool {
-        !isBlocked &&
-        hasSignTarget &&
-        unresolvedChoiceGroups.isEmpty &&
-        signedOutputURL == nil &&
-        inspected.warnings.isEmpty &&
-        inspected.signed_before.isEmpty &&
-        advisoryFields.isEmpty
+    /// Why batch signing leaves this file out, or nil when it can go in. Warnings don't: the batch
+    /// review lists them before anything is signed.
+    public var batchExclusion: String? {
+        if isBlocked { return "blocked" }
+        if !unresolvedChoiceGroups.isEmpty { return "a choice is still open" }
+        if !hasSignTarget { return "no signature box picked" }
+        if !advisoryFields.isEmpty { return "suggested values to check" }
+        if firstOverLimitField != nil { return "an answer is too long for its box" }
+        if !inspected.signed_before.isEmpty { return "you already signed this file" }
+        return nil
     }
+
+    public var canBatchSign: Bool { signedOutputURL == nil && batchExclusion == nil }
 
     public var signatureFields: [FormFieldModel] {
         inspected.fields.filter { $0.kind == "signature" }
@@ -167,6 +194,14 @@ public struct DocumentSession: Identifiable, Equatable {
         return out
     }
 
+    /// The first box in the form whose new answer is longer than it holds.
+    public var firstOverLimitField: FormFieldModel? {
+        let changed = changedValues
+        return inspected.fields.first { field in
+            changed[field.name].flatMap { field.overLimitNote(for: $0) } != nil
+        }
+    }
+
     public var blankInteractiveCount: Int {
         interactiveFields.filter { field in
             field.isInteractiveInput && currentValue(for: field).isBlank(forKind: field.kind)
@@ -186,10 +221,13 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var diagnostics: SystemDiagnostics?
     @Published public var inkStatus: InkStatus?
     @Published public var patientContext: PatientContext?
+    @Published public var isPrivacyLocked: Bool = false
 
     @Published public var activeTool: CanvasTool = .select
     @Published public var zoomScale: CGFloat = 1.0
     @Published public var selectedFieldName: String?
+    @Published public private(set) var revealRequest: FieldReveal?
+    private var focusedRevealID: UUID?
     @Published public var inspectorBlanksOnly: Bool = false
     @Published public var showQueueSidebar: Bool = false
     @Published public var showInspector: Bool = false
@@ -212,12 +250,18 @@ public final class WorkspaceViewModel: ObservableObject {
     @Published public var showPatientPasteSheet: Bool = false
     @Published public var patientPasteDraft: String = ""
     @Published public var showWarningsSheet: Bool = false
+    @Published public var showBatchReviewSheet: Bool = false
 
     @Published public var quickSignPlan: QuickSignResult?
     @Published public var quickSignPendingPaths: [String] = []
     @Published public var showQuickSignConfirmSheet: Bool = false
     @Published public var quickSignSummaryAlert: String?
     @Published public var verifyResultSheet: VerifyResult?
+    @Published public var showCommandPalette: Bool = false
+    @Published public var consensusBurstKey: UUID?
+
+    /// Files the last batch signed, in order.
+    @Published public private(set) var lastBatchSignedIDs: [UUID] = []
 
     private var overlaySequence: Int = 1
 
@@ -248,8 +292,24 @@ public final class WorkspaceViewModel: ObservableObject {
         return result
     }
 
-    public var batchReadyCount: Int {
-        sessions.filter(\.isReadyForBatchWithoutAck).count
+    public var batchCandidates: [DocumentSession] { sessions.filter(\.canBatchSign) }
+
+    /// The last batch, when `session` is one of the files it signed. Over any other file the bar would
+    /// read as that file being signed. Files closed since are left out.
+    public func signedBatch(containing session: DocumentSession) -> SignedBatch? {
+        guard session.signedOutputURL != nil, lastBatchSignedIDs.contains(session.id) else { return nil }
+        return SignedBatch(files: lastBatchSignedIDs.compactMap { id in
+            guard let doc = sessions.first(where: { $0.id == id }), let url = doc.signedOutputURL else { return nil }
+            return SignedBatch.File(url: url, outcome: doc.signedOutcome, nextStep: doc.inspected.next_step)
+        })
+    }
+
+    /// "Left out: a.pdf (no signature box picked)", or nil when every unsigned file is in the batch.
+    public var batchLeftOutNote: String? {
+        let out = sessions.filter { $0.signedOutputURL == nil }.compactMap { doc in
+            doc.batchExclusion.map { "\(doc.inspected.file) (\($0))" }
+        }
+        return out.isEmpty ? nil : "Left out: " + out.joined(separator: "; ")
     }
 
     public var canUndo: Bool {
@@ -293,7 +353,11 @@ public final class WorkspaceViewModel: ObservableObject {
         do {
             let collected = try FileIntake.collectSupportedFiles(from: urls)
             guard !collected.isEmpty else { return }
-            let docs = try await DesktopBridge.shared.inspect(paths: collected.map(\.path))
+            let batch = try await DesktopBridge.shared.inspectBatch(paths: collected.map(\.path))
+            let docs = batch.documents
+            if let failed = batch.failed, !failed.isEmpty {
+                bannerError = FileFailure.summary("opened", done: docs.count, of: collected.count, failures: failed)
+            }
             var firstNewID: UUID?
             var multiSigIDs: [UUID] = []
             for doc in docs {
@@ -527,6 +591,29 @@ public final class WorkspaceViewModel: ObservableObject {
         sessions[idx].advisoryFields.remove(fieldName)
     }
 
+    public func revealField(_ fieldName: String, focus: Bool = false) {
+        selectedFieldName = fieldName
+        revealRequest = FieldReveal(name: fieldName, focus: focus)
+    }
+
+    public func goToNextBlankField() {
+        guard let doc = currentSession, !doc.isBlocked, doc.signedOutputURL == nil else { return }
+        guard let field = BlankFields.next(after: selectedFieldName, in: doc.inspected.fields, values: doc.values) else {
+            bannerInfo = "No blank fields left."
+            return
+        }
+        activeTool = .select
+        revealField(field.name, focus: true)
+    }
+
+    /// True once per request, so a field that scrolls back into view doesn't take the keyboard again.
+    public func takeFocus(for fieldName: String) -> Bool {
+        guard let request = revealRequest, request.focus, request.name == fieldName,
+              focusedRevealID != request.id else { return false }
+        focusedRevealID = request.id
+        return true
+    }
+
     public func confirmAdvisoryField(_ fieldName: String) {
         guard let idx = currentSessionIndex else { return }
         sessions[idx].advisoryFields.remove(fieldName)
@@ -723,6 +810,12 @@ public final class WorkspaceViewModel: ObservableObject {
             bannerError = blocked
             return
         }
+        if let field = doc.firstOverLimitField, let note = field.overLimitNote(for: doc.currentValue(for: field)) {
+            bannerError = "\(field.displayLabel): \(note)"
+            activeTool = .select
+            revealField(field.name, focus: true)
+            return
+        }
         let mode: String
         let fieldArg: String?
         let fieldsArg: [String]?
@@ -843,6 +936,7 @@ public final class WorkspaceViewModel: ObservableObject {
         defer { isBusy = false; busyMessage = nil }
 
         await autosaveSignerFieldsIfChanged()
+        let signedBefore = currentSession?.fieldsSignedBefore ?? []
 
         do {
             let trimmedReason = signReason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -856,16 +950,19 @@ public final class WorkspaceViewModel: ObservableObject {
                 mode: mode
             )
             if res.signed {
+                let outcome = SignedOutcome(mode: mode, signatures: res.signatures ?? [], signedBefore: signedBefore)
                 if let idx = currentSessionIndex {
                     if let outPath = res.output {
                         sessions[idx].signedOutputURL = URL(fileURLWithPath: outPath)
                     }
                     sessions[idx].signedSummaries = res.signatures ?? []
+                    sessions[idx].signedMode = mode
                     sessions[idx].lastStatusText = res.text
                 }
+                if outcome.kind == .verified { consensusBurstKey = UUID() }
                 showPreSignSheet = false
                 activePrepareResult = nil
-                bannerInfo = res.text.isEmpty ? "Signed & verified \(res.name ?? "")." : res.text
+                bannerInfo = res.text.isEmpty ? outcome.bannerText(fileName: res.name ?? "") : res.text
                 if let led = try? await DesktopBridge.shared.listLedger(limit: 100) {
                     ledger = led
                 }
@@ -891,8 +988,19 @@ public final class WorkspaceViewModel: ObservableObject {
         }
     }
 
-    public func batchSignReady() async {
-        let candidateIDs = sessions.filter(\.isReadyForBatchWithoutAck).map(\.id)
+    /// The batch button: files with warnings get one review listing all of them first.
+    public func startBatchSign() async {
+        if batchCandidates.contains(where: { !$0.inspected.warnings.isEmpty }) {
+            showBatchReviewSheet = true
+        } else {
+            await batchSign(seenWarnings: [:])
+        }
+    }
+
+    /// `seenWarnings`: per file, the warnings the signer was shown and accepted. A file that turns out to
+    /// need more than that when it is staged is skipped, not signed.
+    public func batchSign(seenWarnings: [UUID: [String]]) async {
+        let candidateIDs = batchCandidates.map(\.id)
         guard !candidateIDs.isEmpty else { return }
 
         bannerError = nil
@@ -900,8 +1008,11 @@ public final class WorkspaceViewModel: ObservableObject {
         busyMessage = "Batch signing \(candidateIDs.count) ready document(s)…"
         defer { isBusy = false; busyMessage = nil }
 
+        lastBatchSignedIDs = []
         var signedCount = 0
-        var skippedForAck = 0
+        var needsOwnReview: [String] = []
+        var failures: [FileFailure] = []
+        var unverified: [String] = []
 
         for sessionID in candidateIDs {
             guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { continue }
@@ -934,11 +1045,15 @@ public final class WorkspaceViewModel: ObservableObject {
                     fields: fieldsArg,
                     page: pageArg,
                     box: boxArg,
-                    opensc: openscEnabled
+                    opensc: openscEnabled,
+                    expectSHA256: doc.inspected.sha256  // no per-file review follows: only the bytes that were opened
                 )
-                guard prep.ready, let jobID = prep.job_id else { continue }
-                if prep.needs_ack == true || !(prep.warnings ?? []).isEmpty {
-                    skippedForAck += 1
+                guard prep.ready, let jobID = prep.job_id else {
+                    failures.append(FileFailure(file: doc.inspected.file, error: prep.text ?? "it could not be prepared"))
+                    continue
+                }
+                guard prep.isCovered(bySeenWarnings: seenWarnings[sessionID] ?? []) else {
+                    needsOwnReview.append(doc.inspected.file)
                     await DesktopBridge.shared.discard(jobID: jobID)
                     continue
                 }
@@ -946,7 +1061,7 @@ public final class WorkspaceViewModel: ObservableObject {
                 let pinArg = (openscEnabled && !openscPIN.isEmpty) ? openscPIN : nil
                 let res = try await DesktopBridge.shared.commit(
                     jobID: jobID,
-                    ack: false,
+                    ack: prep.needs_ack ?? false,
                     reason: doc.inspected.reason,
                     opensc: openscEnabled,
                     pin: pinArg
@@ -968,7 +1083,12 @@ public final class WorkspaceViewModel: ObservableObject {
                         sessions[idx].signedOutputURL = URL(fileURLWithPath: outPath)
                     }
                     sessions[idx].signedSummaries = res.signatures ?? []
+                    sessions[idx].signedMode = .cac
                     sessions[idx].lastStatusText = res.text
+                    lastBatchSignedIDs.append(sessionID)
+                    if sessions[idx].signedOutcome.needsCheck { unverified.append(doc.inspected.file) }
+                } else {
+                    failures.append(FileFailure(file: doc.inspected.file, error: res.text))
                 }
             } catch {
                 bannerError = "Batch signing stopped: \(error.localizedDescription)"
@@ -976,12 +1096,29 @@ public final class WorkspaceViewModel: ObservableObject {
             }
         }
 
+        // A left-out file on screen has no bar, so show one that was signed.
+        if let shown = currentSession?.id, !candidateIDs.contains(shown), let first = lastBatchSignedIDs.first {
+            selectSession(id: first)
+        }
+
         if let led = try? await DesktopBridge.shared.listLedger(limit: 100) {
             ledger = led
         }
+        if !failures.isEmpty {
+            let note = FileFailure.summary("signed", done: signedCount, of: candidateIDs.count, failures: failures)
+            bannerError = [bannerError, note].compactMap { $0 }.joined(separator: " ")
+        }
+        if !unverified.isEmpty {
+            bannerError = [bannerError, FileFailure.unverified(unverified)].compactMap { $0 }.joined(separator: " ")
+        }
+        if !needsOwnReview.isEmpty {
+            let note = "Signed \(signedCount) of \(candidateIDs.count). Open and sign on its own, it has edits to confirm: "
+                + needsOwnReview.joined(separator: ", ") + "."
+            bannerError = [bannerError, note].compactMap { $0 }.joined(separator: " ")
+        }
         if bannerError == nil {
-            let note = skippedForAck > 0 ? " (\(skippedForAck) skipped for manual warning review)" : ""
-            bannerInfo = "Batch signed \(signedCount) document\(signedCount == 1 ? "" : "s")\(note)."
+            if signedCount > 0 { consensusBurstKey = UUID() }
+            bannerInfo = "Batch signed \(signedCount) document\(signedCount == 1 ? "" : "s")."
         }
     }
 
@@ -1150,7 +1287,11 @@ public final class WorkspaceViewModel: ObservableObject {
 
     public func verifySignedFile(path filePath: String) async {
         do {
-            verifyResultSheet = try await DesktopBridge.shared.verify(path: filePath)
+            let result = try await DesktopBridge.shared.verify(path: filePath)
+            if result.reader_problems.isEmpty && !result.signatures.isEmpty && result.signatures.allSatisfy(\.ok) {
+                consensusBurstKey = UUID()
+            }
+            verifyResultSheet = result
         } catch {
             bannerError = error.localizedDescription
         }

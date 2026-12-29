@@ -100,9 +100,7 @@ public enum AdvisoryFillController {
             let lowered = text.lowercased()
             guard !disallowedPlaceholders.contains(lowered) else { continue }
 
-            if let maxLen = target.maxlen, maxLen > 0, text.count > maxLen {
-                text = String(text.prefix(maxLen)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+            // Too long for the box? Keep it whole: the box flags it, and a cut-off answer can read as a real one.
             guard !text.isEmpty else { continue }
 
             let cleanSource = item.source.trimmingCharacters(in: .whitespacesAndNewlines)

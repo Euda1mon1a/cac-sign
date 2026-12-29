@@ -8,6 +8,190 @@ public struct MainWindowView: View {
 
     @State private var showCardPopover: Bool = false
     @State private var isDropTargeted: Bool = false
+    @AppStorage("cacsignAutoLockOnSleep") private var autoLockOnSleep: Bool = true
+    @AppStorage("cacsignAmbientEnabled") private var ambientEnabled: Bool = true
+    @AppStorage("cacsignAmbientLevel") private var ambientLevel: Double = 1.0
+    @AppStorage("cacsignAmbientIntensity") private var ambientIntensityRaw: String = VaultAmbientIntensity.balanced.rawValue
+    @Environment(\.openSettings) private var openSettings
+
+    private var ambientIntensity: VaultAmbientIntensity {
+        VaultAmbientIntensity(rawValue: ambientIntensityRaw) ?? .balanced
+    }
+
+    private var ambientIntensityBinding: Binding<VaultAmbientIntensity> {
+        Binding(
+            get: { ambientIntensity },
+            set: { ambientIntensityRaw = $0.rawValue }
+        )
+    }
+
+    private var ambientMood: VaultFieldMood {
+        if vm.bannerError != nil || (vm.currentSession?.isBlocked ?? false) {
+            return .wardCrimson
+        }
+        if let session = vm.currentSession, session.signedOutputURL != nil {
+            if session.signedOutcome.needsCheck { return .wardCrimson }
+            if session.signedOutcome.kind == .verified { return .grove }
+        }
+        switch tokenMonitor.status.readiness {
+        case .ready: return .ironbark
+        case .expiringSoon: return .forge
+        case .untrustedRoots, .error: return .wardCrimson
+        case .noCard: return .mending
+        }
+    }
+
+    private var ambientEnergy: Double {
+        if ambientMood == .wardCrimson { return 0.62 }
+        if ambientMood == .grove { return 0.50 }
+        if ambientMood == .forge { return 0.44 }
+        if ambientMood == .ironbark { return 0.36 }
+        return 0.18
+    }
+
+    private var paletteItems: [VaultPaletteItem] {
+        var items: [VaultPaletteItem] = [
+            VaultPaletteItem(
+                id: "open-file",
+                title: "Open PDF or DOCX…",
+                subtitle: "Inspect a form locally on this Mac",
+                category: "File",
+                systemImage: "folder",
+                shortcut: "⌘O",
+                keywords: ["open", "pdf", "docx", "import", "form"]
+            ) { CACSignFilePanel.presentOpenPanel(vm: vm) },
+            VaultPaletteItem(
+                id: "toggle-queue",
+                title: vm.showQueueSidebar ? "Hide Queue Sidebar" : "Show Queue Sidebar",
+                subtitle: "Batch queue panel (\(vm.sessions.count) open)",
+                category: "View",
+                systemImage: "sidebar.left",
+                shortcut: "⌘\\",
+                keywords: ["queue", "sidebar", "batch", "files"]
+            ) { vm.showQueueSidebar.toggle() },
+            VaultPaletteItem(
+                id: "toggle-inspector",
+                title: vm.showInspector ? "Hide Inspector" : "Show Inspector",
+                subtitle: "Fields, signature slots, and 3-reader seal",
+                category: "View",
+                systemImage: "sidebar.right",
+                shortcut: "⌘I",
+                keywords: ["inspector", "fields", "signatures", "seal"]
+            ) { if vm.currentSession != nil { vm.showInspector.toggle() } },
+            VaultPaletteItem(
+                id: "refresh-card",
+                title: "Refresh Card Status",
+                subtitle: "Re-scan smart-card reader and root trust",
+                category: "Card",
+                systemImage: "arrow.clockwise.circle",
+                keywords: ["cac", "piv", "smart card", "token", "refresh", "cert"]
+            ) { TokenMonitor.shared.refreshNow() },
+            VaultPaletteItem(
+                id: "toggle-ambient",
+                title: "Toggle Ambient Aura On/Off",
+                subtitle: ambientEnabled
+                    ? "Currently on (\(ambientIntensity.label) · \(Int((ambientLevel * 100).rounded()))%) — turn off"
+                    : "Currently off — turn on Metal perimeter halo",
+                category: "Appearance",
+                systemImage: ambientEnabled ? "sparkles" : "eye.slash",
+                keywords: ["ambient", "aura", "toggle", "on", "off", "enable", "disable", "metal", "halo"]
+            ) {
+                ambientEnabled.toggle()
+                vm.bannerInfo = ambientEnabled ? "Ambient aura enabled." : "Ambient aura disabled."
+            },
+            VaultPaletteItem(
+                id: "cycle-ambient",
+                title: "Cycle Ambient Intensity (\(ambientIntensity.label))",
+                subtitle: "Switch Metal perimeter halo: Quiet / Balanced / Wild",
+                category: "Appearance",
+                systemImage: "dial.medium",
+                keywords: ["ambient", "metal", "halo", "quiet", "balanced", "wild", "intensity"]
+            ) {
+                let next = ambientIntensity.next
+                ambientIntensityRaw = next.rawValue
+                vm.bannerInfo = ambientEnabled
+                    ? "Ambient field intensity set to \(next.label)."
+                    : "Ambient field intensity set to \(next.label) (aura currently off)."
+            },
+            VaultPaletteItem(
+                id: "open-settings",
+                title: "Open Settings",
+                subtitle: "Personas, profiles, ink signature, and diagnostics",
+                category: "App",
+                systemImage: "gearshape",
+                shortcut: "⌘,",
+                keywords: ["settings", "preferences", "persona", "profile", "diagnostics"]
+            ) { openSettings() },
+            VaultPaletteItem(
+                id: "lock-screen",
+                title: "Lock Screen",
+                subtitle: "Hide document workspace and ephemeral patient state",
+                category: "Privacy",
+                systemImage: "lock.shield.fill",
+                shortcut: "⇧⌘L",
+                keywords: ["lock", "privacy", "shield", "hide"]
+            ) {
+                vm.showCommandPalette = false
+                vm.isPrivacyLocked = true
+            }
+        ]
+        if let session = vm.currentSession {
+            if !session.isBlocked && session.signedOutputURL == nil {
+                items.insert(
+                    VaultPaletteItem(
+                        id: "fill-matched",
+                        title: "Fill Matched Blank Fields",
+                        subtitle: "Apply saved signer profile matches to blank inputs",
+                        category: "Form",
+                        systemImage: "wand.and.rays",
+                        shortcut: "⇧⌘K",
+                        keywords: ["fill", "autofill", "matched", "persona"]
+                    ) { vm.fillAllMatched() },
+                    at: 1
+                )
+                items.insert(
+                    VaultPaletteItem(
+                        id: "next-blank",
+                        title: "Next Blank Field",
+                        subtitle: "Scroll to it and put the cursor there",
+                        category: "Form",
+                        systemImage: "arrow.down.to.line",
+                        shortcut: "⌘]",
+                        keywords: ["next", "blank", "empty", "required", "field"]
+                    ) { vm.goToNextBlankField() },
+                    at: 2
+                )
+            }
+            if !session.isBlocked && session.hasSignTarget {
+                items.insert(
+                    VaultPaletteItem(
+                        id: "review-sign",
+                        title: "Review & Sign…",
+                        subtitle: "Stage snapshot and run 3-reader pre-flight gate",
+                        category: "Sign",
+                        systemImage: "signature",
+                        shortcut: "⌘↩",
+                        keywords: ["sign", "review", "cac", "commit"]
+                    ) { Task { await vm.beginSignReview() } },
+                    at: 1
+                )
+            }
+            if let outURL = session.signedOutputURL {
+                items.insert(
+                    VaultPaletteItem(
+                        id: "verify-output",
+                        title: "Verify Signed Output",
+                        subtitle: outURL.lastPathComponent,
+                        category: "Verify",
+                        systemImage: "checkmark.seal",
+                        keywords: ["verify", "qpdf", "pyhanko", "coregraphics", "consensus"]
+                    ) { Task { await vm.verifySignedFile(path: outURL.path) } },
+                    at: 1
+                )
+            }
+        }
+        return items
+    }
 
     public init(vm: WorkspaceViewModel) {
         self.vm = vm
@@ -18,7 +202,11 @@ public struct MainWindowView: View {
             WorkspaceHeaderToolbar(
                 vm: vm,
                 tokenMonitor: tokenMonitor,
-                showCardPopover: $showCardPopover
+                showCardPopover: $showCardPopover,
+                ambientEnabled: $ambientEnabled,
+                ambientLevel: $ambientLevel,
+                ambientIntensity: ambientIntensityBinding,
+                paletteAccent: ambientMood.accentColor
             )
 
             Divider()
@@ -26,9 +214,11 @@ public struct MainWindowView: View {
             if let err = vm.bannerError {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.octagon.fill")
-                    Text(err).font(.caption.weight(.medium)).lineLimit(3)
+                    Text(err).font(.caption.weight(.medium)).lineLimit(3).help(err)
                     Spacer()
-                    Button { vm.bannerError = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    Button { vm.bannerError = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss error")
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
@@ -39,7 +229,9 @@ public struct MainWindowView: View {
                     Image(systemName: "info.circle.fill")
                     Text(info).font(.caption).lineLimit(2)
                     Spacer()
-                    Button { vm.bannerInfo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    Button { vm.bannerInfo = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss message")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -70,8 +262,49 @@ public struct MainWindowView: View {
                 }
             }
         }
+        .vaultAmbientField(
+            mood: ambientMood,
+            energy: ambientEnergy,
+            intensity: ambientIntensity,
+            level: ambientLevel,
+            enabled: ambientEnabled && !vm.isPrivacyLocked,
+            burstKey: vm.consensusBurstKey
+        )
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleFileDrop(providers: providers)
+            guard !vm.isPrivacyLocked else { return false }
+            return handleFileDrop(providers: providers)
+        }
+        .overlay {
+            if vm.showCommandPalette && !vm.isPrivacyLocked {
+                VaultCommandPaletteOverlay(
+                    isPresented: $vm.showCommandPalette,
+                    items: paletteItems,
+                    accent: ambientMood.accentColor
+                )
+            }
+        }
+        .overlay {
+            if vm.isPrivacyLocked {
+                VaultPrivacyShieldView(
+                    enabled: ambientEnabled,
+                    level: ambientLevel,
+                    intensity: ambientIntensity
+                ) {
+                    vm.isPrivacyLocked = false
+                }
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            if autoLockOnSleep {
+                vm.showCommandPalette = false
+                vm.isPrivacyLocked = true
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
+            if autoLockOnSleep {
+                vm.showCommandPalette = false
+                vm.isPrivacyLocked = true
+            }
         }
         .sheet(isPresented: $vm.showPreSignSheet) {
             if let prep = vm.activePrepareResult {
@@ -92,6 +325,9 @@ public struct MainWindowView: View {
             if let plan = vm.quickSignPlan {
                 QuickSignConfirmSheet(vm: vm, plan: plan)
             }
+        }
+        .sheet(isPresented: $vm.showBatchReviewSheet) {
+            BatchReviewSheet(vm: vm)
         }
         .sheet(isPresented: $vm.showWarningsSheet) {
             if let session = vm.currentSession {
@@ -134,6 +370,10 @@ private struct WorkspaceHeaderToolbar: View {
     @ObservedObject var vm: WorkspaceViewModel
     @ObservedObject var tokenMonitor: TokenMonitor
     @Binding var showCardPopover: Bool
+    @Binding var ambientEnabled: Bool
+    @Binding var ambientLevel: Double
+    @Binding var ambientIntensity: VaultAmbientIntensity
+    var paletteAccent: Color = Color(vaultHex: 0x3ec47d)
 
     var body: some View {
         HStack(spacing: 8) {
@@ -151,6 +391,7 @@ private struct WorkspaceHeaderToolbar: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .help(vm.showQueueSidebar ? "Hide Queue Sidebar (⌘\\)" : "Show Queue Sidebar (⌘\\)")
+            .accessibilityLabel(vm.showQueueSidebar ? "Hide Queue Sidebar" : "Show Queue Sidebar")
 
             cardStatusPill
 
@@ -171,6 +412,7 @@ private struct WorkspaceHeaderToolbar: View {
                     }
                     .buttonStyle(.plain)
                     .help("Clear ephemeral patient demographics from RAM")
+                    .accessibilityLabel("Clear ephemeral patient demographics")
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3.5)
@@ -199,6 +441,7 @@ private struct WorkspaceHeaderToolbar: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .accessibilityLabel("Zoom Out")
 
                     Button("\(Int((vm.zoomScale * 100).rounded()))%") {
                         vm.resetZoom()
@@ -206,12 +449,14 @@ private struct WorkspaceHeaderToolbar: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .font(.caption.monospacedDigit())
+                    .accessibilityLabel("Reset Zoom to 100 Percent")
 
                     Button { vm.adjustZoom(delta: 0.15) } label: {
                         Image(systemName: "plus.magnifyingglass")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .accessibilityLabel("Zoom In")
                 }
             }
 
@@ -232,7 +477,7 @@ private struct WorkspaceHeaderToolbar: View {
                     Button {
                         vm.fillAllMatched()
                     } label: {
-                        Label("Fill Matched Blank Fields (⌘K)", systemImage: "wand.and.rays")
+                        Label("Fill Matched Blank Fields (⇧⌘K)", systemImage: "wand.and.rays")
                     }
                     .disabled(vm.isBusy)
 
@@ -317,7 +562,31 @@ private struct WorkspaceHeaderToolbar: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help(vm.showInspector ? "Hide Inspector (⌘I)" : "Show Fields & Signatures (⌘I)")
+                .accessibilityLabel(vm.showInspector ? "Hide Inspector" : "Show Fields and Signatures")
             }
+
+            VaultAmbientPopoverButton(
+                enabled: $ambientEnabled,
+                level: $ambientLevel,
+                intensity: $ambientIntensity,
+                accent: paletteAccent
+            )
+
+            VaultPaletteTriggerButton(accent: paletteAccent, compact: true) {
+                guard !vm.isPrivacyLocked else { return }
+                vm.showCommandPalette = true
+            }
+
+            Button {
+                vm.showCommandPalette = false
+                vm.isPrivacyLocked = true
+            } label: {
+                Image(systemName: "lock")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Hide & Lock Screen (⇧⌘L)")
+            .accessibilityLabel("Hide and Lock Screen")
 
             SettingsLink {
                 Image(systemName: "gearshape")
@@ -325,6 +594,7 @@ private struct WorkspaceHeaderToolbar: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .help("Settings (⌘,)")
+            .accessibilityLabel("Settings")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -492,17 +762,24 @@ private struct QueueSidebarView: View {
                             .textFieldStyle(.roundedBorder)
                             .controlSize(.small)
                     }
-                    let readyN = vm.batchReadyCount
+                    let readyN = vm.batchCandidates.count
                     Button {
-                        Task { await vm.batchSignReady() }
+                        Task { await vm.startBatchSign() }
                     } label: {
-                        Label("Batch Sign Ready (\(readyN))", systemImage: "checkmark.seal.fill")
+                        Label("Batch Sign (\(readyN))", systemImage: "checkmark.seal.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(readyN == 0 || vm.isBusy)
-                    .help("Sequentially signs queue items with no unresolved choices or warnings; stops immediately on cancel or PIN error.")
+                    .help("Signs these files one after another. Warnings are listed first. Stops on cancel or a PIN error.")
+                    if let note = vm.batchLeftOutNote {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(10)
             }
@@ -512,7 +789,7 @@ private struct QueueSidebarView: View {
 
     private func queueBadge(for item: DocumentSession) -> some View {
         let (label, color): (String, Color) = {
-            if item.signedOutputURL != nil { return ("Signed", .green) }
+            if item.signedOutputURL != nil { return item.signedOutcome.needsCheck ? ("Not Verified", .orange) : ("Signed", .green) }
             if item.isBlocked { return ("Blocked", .red) }
             if !item.unresolvedChoiceGroups.isEmpty { return ("Choice", .orange) }
             if !item.inspected.warnings.isEmpty || !item.advisoryFields.isEmpty { return ("Review", .orange) }
@@ -533,17 +810,26 @@ private struct EmptyDropWorkspaceView: View {
     @Binding var isDropTargeted: Bool
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "doc.badge.plus")
-                .font(.system(size: 46, weight: .light))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : Color.secondary)
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .stroke(Color(vaultHex: 0xc98a2c).opacity(isDropTargeted ? 0.55 : 0.24), lineWidth: 1.5)
+                    .frame(width: 96, height: 96)
+                Circle()
+                    .stroke(Color(vaultHex: 0x3ec47d).opacity(isDropTargeted ? 0.65 : 0.20), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4]))
+                    .frame(width: 78, height: 78)
+                Image(systemName: "lock.doc.fill")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(isDropTargeted ? Color(vaultHex: 0x45d98e) : Color(vaultHex: 0xc98a2c))
+            }
 
             VStack(spacing: 5) {
                 Text("Drop a PDF or Word Form")
                     .font(.title2.weight(.semibold))
-                Text("Fill, verify, and CAC-sign locally on this Mac.")
+                Text("Inspect, fill, verify across three readers, and CAC-sign locally.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
 
             Button {
@@ -552,24 +838,105 @@ private struct EmptyDropWorkspaceView: View {
                 Label("Open Form…", systemImage: "folder")
             }
             .buttonStyle(.borderedProminent)
+            .tint(Color(vaultHex: 0x2ea06a))
             .controlSize(.large)
+
+            HStack(spacing: 12) {
+                HStack(spacing: 4) { VaultKeyHint("⌘O"); Text("Open") }
+                HStack(spacing: 4) { VaultKeyHint("⌘K"); Text("Command") }
+                HStack(spacing: 4) { VaultKeyHint("⇧⌘L"); Text("Lock") }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
         .padding(44)
-        .frame(maxWidth: 500, maxHeight: 320)
+        .frame(maxWidth: 520, maxHeight: 350)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.regularMaterial)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(
-                            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.32),
-                            style: StrokeStyle(lineWidth: isDropTargeted ? 2.5 : 1.5, dash: [8, 5])
+                            isDropTargeted ? Color(vaultHex: 0x45d98e) : Color(vaultHex: 0xc98a2c).opacity(0.32),
+                            style: StrokeStyle(lineWidth: isDropTargeted ? 2.2 : 1.2, dash: isDropTargeted ? [] : [8, 5])
                         )
                 )
         )
+        .shadow(color: isDropTargeted ? Color(vaultHex: 0x45d98e).opacity(0.22) : .black.opacity(0.10), radius: 18, y: 6)
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .underPageBackgroundColor))
+    }
+}
+
+private struct VaultPrivacyShieldView: View {
+    let enabled: Bool
+    let level: Double
+    let intensity: VaultAmbientIntensity
+    let onUnlock: () -> Void
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 18) {
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    Color(vaultHex: 0x3ec47d).opacity(0.26),
+                                    Color(vaultHex: 0xc98a2c).opacity(0.12),
+                                    Color.clear
+                                ],
+                                center: .center,
+                                startRadius: 8,
+                                endRadius: 72
+                            )
+                        )
+                        .frame(width: 140, height: 140)
+                    Circle()
+                        .stroke(Color(vaultHex: 0xc98a2c).opacity(0.36), lineWidth: 1.4)
+                        .frame(width: 108, height: 108)
+                    Circle()
+                        .stroke(Color(vaultHex: 0x3ec47d).opacity(0.34), style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+                        .frame(width: 88, height: 88)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 46, weight: .medium))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Color(vaultHex: 0xf7e1a0), Color(vaultHex: 0xc98a2c), Color(vaultHex: 0x3ec47d)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .shadow(color: Color(vaultHex: 0x3ec47d).opacity(0.35), radius: 10)
+                }
+
+                VStack(spacing: 5) {
+                    Text("CACSign Screen Locked")
+                        .font(.title2.weight(.semibold))
+                    Text("Document workspace and ephemeral patient info are hidden.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button("Unlock Workspace", action: onUnlock)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(vaultHex: 0x2ea06a))
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+
+                HStack(spacing: 5) {
+                    VaultKeyHint("⇧⌘L")
+                    Text("Lock or unlock anytime")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(44)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.regularMaterial)
+        .vaultAmbientField(mood: .ironbark, energy: 0.24, intensity: intensity, level: level, enabled: enabled)
     }
 }
 
@@ -606,7 +973,7 @@ private struct CenterDocumentPane: View {
                 .background(Color.secondary.opacity(0.08))
             }
 
-            PostSignActionBar(session: session) {
+            PostSignActionBar(session: session, batch: vm.signedBatch(containing: session)) {
                 Task { await vm.continueSigningOutput(sessionID: session.id) }
             }
 
@@ -632,6 +999,18 @@ private struct RightFieldInspectorView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
+                if session.signedOutputURL == nil || session.signedOutcome.showsSeal {
+                    VaultConsensusSeal(
+                        state: .from(
+                            blocked: session.inspected.blocked,
+                            warnings: session.inspected.warnings,
+                            signed: session.signedOutputURL != nil,
+                            signatures: session.signedSummaries
+                        ),
+                        compact: true
+                    )
+                }
+
                 let unsignedSigs = session.unsignedSignatureFields
                 if unsignedSigs.count >= 2 {
                     Text("Signature Targets (\(session.selectedSignFields.count) of \(unsignedSigs.count))")
@@ -887,6 +1266,12 @@ private struct InspectorFieldRow: View {
                 .controlSize(.small)
                 .font(.caption)
                 .disabled(!interactive)
+                if session.isValueChanged(for: field), let note = field.overLimitNote(for: curVal) {
+                    Label(note, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if !suggestions.isEmpty {
@@ -920,12 +1305,64 @@ private struct InspectorFieldRow: View {
                 .strokeBorder(isAdvisory ? Color.orange.opacity(0.6) : (isSelected ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.16)), lineWidth: 1)
         )
         .onTapGesture {
-            vm.selectedFieldName = field.name
+            vm.revealField(field.name)
         }
     }
 }
 
 // MARK: - Pre-Sign Review & Confirm Sheet
+
+/// One look at every file's warnings before the batch signs them. The button is the acknowledgement.
+private struct BatchReviewSheet: View {
+    @ObservedObject var vm: WorkspaceViewModel
+
+    var body: some View {
+        let docs = vm.batchCandidates
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sign \(docs.count) files?")
+                .font(.title3.weight(.semibold))
+            Text("Some have warnings. Signing accepts the ones listed here. macOS may ask for your PIN for each file.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(docs) { doc in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(doc.inspected.file)
+                                .font(.callout.weight(.semibold))
+                            if doc.inspected.warnings.isEmpty {
+                                Text("No warnings").font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(doc.inspected.warnings, id: \.self) { warning in
+                                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxHeight: 340)
+            HStack {
+                Spacer()
+                Button("Cancel") { vm.showBatchReviewSheet = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Sign \(docs.count) with CAC") {
+                    let seen = Dictionary(uniqueKeysWithValues: docs.map { ($0.id, $0.inspected.warnings) })
+                    vm.showBatchReviewSheet = false
+                    Task { await vm.batchSign(seenWarnings: seen) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(docs.isEmpty || vm.isBusy)
+            }
+        }
+        .padding(18)
+        .frame(width: 540)
+    }
+}
 
 /// Tooltip that still shows when the button is greyed out: macOS shows no tooltip on a
 /// disabled control, so while blocked a clear hit-testable overlay carries the reason.
@@ -1088,6 +1525,16 @@ private struct PreSignReviewSheet: View {
     private var stagedAuditSidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                VaultConsensusSeal(
+                    state: .from(
+                        blocked: nil,
+                        warnings: prep.warnings ?? [],
+                        signed: false,
+                        signatures: [],
+                        preFlightReady: prep.ready
+                    )
+                )
+
                 if let prior = prep.signed_before, !prior.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("Previously Signed Input Bytes", systemImage: "clock.badge.exclamationmark")
@@ -1125,6 +1572,10 @@ private struct PreSignReviewSheet: View {
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.small)
                         .font(.caption)
+                }
+
+                if let session = vm.currentSession {
+                    BlankFieldsNotice(blanks: BlankFields.list(in: session.inspected.fields, values: session.values))
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -1181,6 +1632,29 @@ private struct PreSignReviewSheet: View {
                 }
             }
             .padding(14)
+        }
+    }
+}
+
+/// Says what is still blank before signing. Information only: many forms leave fields for someone else.
+struct BlankFieldsNotice: View {
+    let blanks: [FormFieldModel]
+
+    var body: some View {
+        let required = blanks.filter(\.required)
+        if !blanks.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(
+                    "\(blanks.count) still blank" + (required.isEmpty ? "" : ", \(required.count) marked required"),
+                    systemImage: required.isEmpty ? "square.dashed" : "exclamationmark.triangle.fill"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(required.isEmpty ? Color.secondary : Color.orange)
+                ForEach(required) { field in
+                    Text("• \(field.displayLabel)" + (field.widgets.first.map { " (page \($0.page + 1))" } ?? ""))
+                        .font(.caption2)
+                }
+            }
         }
     }
 }

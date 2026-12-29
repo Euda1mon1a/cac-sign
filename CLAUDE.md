@@ -146,6 +146,16 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
   `TokenMonitor` readiness and `InkStatus.saved`; `BlockedHelp` puts the reason on a
   clear overlay because macOS shows no tooltip on a disabled control.
 
+### Installing the macOS app
+
+- A saved old version must never end in `.app`. Every bundle with our ID is offered by Spotlight and
+  Open With, and LaunchServices may pick any of them. In December 2026 an 18-day-old backup was opened
+  that way and refused forms the installed app signs. `install_macos_app.sh` keeps one
+  `CACSign.app.previous`.
+- The installer swaps the bundle under a running app, which keeps running the old code. It prints a note.
+- After changing `pdf_readers.py`, run the private attack-PDF set (`check_corpus.py <checkout>`) as well as
+  the tests. Any BLOCK that comes back signable is a regression.
+
 ### PDF signing invariants
 
 - **Incremental only.** Fills and the signature go in one appended revision through
@@ -231,7 +241,17 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     signing through pyHanko and display through Apple's CoreGraphics; Acrobat is a
     fourth reader that cannot be run. So the page refuses to sign when:
     - qpdf had to repair the file, or `check_pdf_syntax` reports a problem;
-    - pyHanko's strict parser rejects it;
+    - pyHanko's strict parser rejects it. One exemption: an update that marks an
+      object deleted with next generation 0, when no revision defines that number
+      and nothing in any revision or trailer refers to it (`_phantom_marks`).
+      Acrobat's incremental saves write these, and pyHanko refuses them all
+      ("unclear semantics"); three real course-request forms were blocked by it
+      (Dec 2026). `_strict_reader` re-runs the strict parser with only those
+      numbers skipped, through a context variable, so every other strict rule and
+      the three-reader comparison still apply and pyHanko stays strict elsewhere.
+      A number that existed, is reused later or is referred to is still refused.
+      It shows as a viewer warning. If pyHanko's private `_check_freed_refs` goes
+      away, the file is refused as before;
     - the file is XFA or has hybrid tables. That is detected from the parsed
       data (pyHanko `xrefs.hybrid_xrefs_present`, qpdf's trailer), because a
       byte search misses `/XRef#53tm`;
@@ -299,11 +319,38 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     with the signature box masked. A mismatch leaves `.FAILED.pdf`;
   - `viewer_warnings` (in `pdf_readers.py`) flags what is signable but may look
     different elsewhere: NeedAppearances, JavaScript or AA actions, page areas
-    outside the CropBox, form fields on no page, comment text, and layers (readers
+    outside the CropBox, form fields on no page, comment text, words hidden under something
+    drawn on the page, and layers (readers
     can switch a layer off and reveal what it covered). They are not refusals, because real forms carry them, but the
     signer must have seen them: `prepare` sets `needs_ack` for them as for flagged
     changes, and `make_plan` adds them to the CLI and quick Quick Action plan as
-    `WARNING:` lines;
+    `WARNING:` lines. They also name every value replaced or cleared after an
+    earlier signature (`changed_since_signed` compares /V at the signed revision
+    with now): a form signed once and re-titled for three other courses still
+    verifies, because PDF lets boxes change after signing. Boxes that were blank
+    at that signature and are filled now are a note, not a warning, since that is
+    how co-signed forms normally work;
+  - Batch signing in the app shows one sheet with every file's warnings; its button
+    is the acknowledgement (`ack` is sent per file). `PrepareResult.isCovered` skips a
+    file whose staged warnings go beyond what was shown, or that has a flagged edit.
+    `expect_sha256` makes `prepare` refuse a file whose bytes changed since it was
+    opened, because no per-file review follows;
+  - Hidden words (`_covered_words`): a word is a suspect when the middle band of its letters is one flat
+    colour in the review's render. It counts only if the same page with every shape, picture and shading
+    removed (`_words_only`) does draw it there, in a colour that would show, or on anything but near-white
+    (black words under a black box). That second step is what keeps it quiet: e-signing tags in white on
+    paper, a scan's invisible text layer and 1 pt form-software tags never count. Measured Dec 2026 on
+    912 real PDFs: 1 of 263 forms flagged (leftover words under solid panels, a true hit) and 14 of 649
+    others; the 178 attack PDFs keep their verdicts. It adds about a third to the readers check. A patterned
+    cover is not one flat colour and is missed. Agents get the warning without the words (`unquoted`), since a
+    cover may be someone's failed redaction;
+  - Over-long answers (`cac_sign.over_limit`): `_sets`, `make_plan` and `set_field` all refuse them, and
+    `--force` does not help. A comb box draws only the first /MaxLen characters while /V keeps them all, and
+    the visual diff cannot see it, because the reviewed copy is cut the same way. The Mac app lets you type
+    past the limit and flags it (`overLimitNote`), so nothing is lost in a paste;
+  - After signing, the app draws the signed file (`displayedPDFURL`) without the field overlays, which
+    describe the original and would cover its values. `SignedBatch` is what the bar says after a batch;
+    it shows only over a file that batch signed, since a green bar over any other would read as signed;
   - `describe_changes` lists every edit in the review, with flags when it
     replaces an existing value, sits above an earlier signer's signature on a
     field the profile doesn't fill, or isn't a profile field. Any flag disables

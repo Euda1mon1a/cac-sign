@@ -67,7 +67,9 @@ private final class FlattenedPageImageCache {
 public struct CGPDFPageView: View {
     public let pdfURL: URL
     public let pageIndex: Int
-    @State private var flattenedImage: NSImage?
+    /// Kept with its key, so one file's page is never shown as another's while the next one renders.
+    @State private var flattened: (key: String, image: NSImage)?
+    @State private var failedKey: String?
 
     public init(pdfURL: URL, pageIndex: Int) {
         self.pdfURL = pdfURL
@@ -78,21 +80,33 @@ public struct CGPDFPageView: View {
         let key = FlattenedPageImageCache.shared.cacheKey(for: pdfURL, pageIndex: pageIndex)
         ZStack {
             CGPDFVectorBackdropRepresentable(pdfURL: pdfURL, pageIndex: pageIndex)
-            if let img = flattenedImage ?? FlattenedPageImageCache.shared.cached(for: key) {
+            if let img = (flattened?.key == key ? flattened?.image : nil) ?? FlattenedPageImageCache.shared.cached(for: key) {
                 Image(nsImage: img)
                     .resizable()
                     .interpolation(.high)
+            } else if failedKey == key {
+                // The backdrop alone has no field values or signatures, so it must not pass for the page.
+                Label("This page could not be drawn. Open \(pdfURL.lastPathComponent) in Preview to see it.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange))
+                    .padding(8)
+                    .frame(maxHeight: .infinity, alignment: .top)
             }
         }
         .task(id: key) {
             if let hit = FlattenedPageImageCache.shared.cached(for: key) {
-                flattenedImage = hit
+                flattened = (key, hit)
                 return
             }
             if let pngData = try? await DesktopBridge.shared.renderPagePNG(pdfPath: pdfURL.path, page: pageIndex, scale: 2.0),
                let decoded = NSImage(data: pngData) {
                 FlattenedPageImageCache.shared.store(decoded, for: key)
-                flattenedImage = decoded
+                flattened = (key, decoded)
+            } else if !Task.isCancelled {
+                failedKey = key
             }
         }
     }
@@ -173,16 +187,45 @@ public struct PDFPageCanvasView: View {
     }
 
     public var body: some View {
-        let pdfURL = URL(fileURLWithPath: session.inspected.pdf_path)
+        let pdfURL = session.displayedPDFURL
+        ScrollViewReader { scroller in
+            pageStack(pdfURL: pdfURL)
+                .onChange(of: vm.revealRequest) { _, request in
+                    guard let request,
+                          let widget = session.inspected.fields.first(where: { $0.name == request.name })?.widgets.first,
+                          widget.box.count == 4 else { return }
+                    // Same fraction of the page and of the visible area, so the field is always on screen.
+                    let spot = UnitPoint(x: (widget.box[0] + widget.box[2]) / 2, y: (widget.box[1] + widget.box[3]) / 2)
+                    withAnimation { scroller.scrollTo(CanvasPage.id(widget.page), anchor: spot) }
+                }
+        }
+    }
+
+    private struct CanvasPage: Identifiable {
+        let index: Int
+        let size: PageSizeModel
+        var id: String { Self.id(index) }
+        static func id(_ index: Int) -> String { "page-\(index)" }
+    }
+
+    private func pageStack(pdfURL: URL) -> some View {
         ScrollView([.vertical, .horizontal]) {
             LazyVStack(spacing: 24) {
-                ForEach(Array(session.inspected.pages.enumerated()), id: \.offset) { pageIndex, pageSizeModel in
+                ForEach(session.inspected.pages.enumerated().map { CanvasPage(index: $0.offset, size: $0.element) }) { page in
+                    let (pageIndex, pageSizeModel) = (page.index, page.size)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Page \(pageIndex + 1) of \(session.inspected.pages.count)")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             Spacer()
+                            if let signed = session.signedOutputURL {
+                                Text("Showing the signed copy: \(signed.lastPathComponent)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                             if vm.activeTool != .select && !session.isBlocked && session.signedOutputURL == nil {
                                 Label("Drag on page to place \(vm.activeTool.label)", systemImage: vm.activeTool.systemImage)
                                     .font(.caption.weight(.semibold))
@@ -227,25 +270,29 @@ private struct PDFSinglePageInteractiveView: View {
             CGPDFPageView(pdfURL: pdfURL, pageIndex: pageIndex)
                 .frame(width: scaledSize.width, height: scaledSize.height)
 
-            // Form & Added Field Widgets on this page
-            ForEach(session.inspected.fields) { field in
-                ForEach(Array(field.widgets.enumerated()), id: \.offset) { wIdx, widget in
-                    if widget.page == pageIndex {
-                        FieldWidgetOverlayView(
-                            vm: vm,
-                            session: session,
-                            field: field,
-                            widget: widget,
-                            widgetIndex: wIdx,
-                            pageIndex: pageIndex,
-                            scaledSize: scaledSize
-                        )
+            // Form & Added Field Widgets on this page. They describe the file before signing, so over the
+            // signed copy they would hide its values and still say "Sign Here".
+            if session.signedOutputURL == nil {
+                ForEach(session.inspected.fields) { field in
+                    ForEach(Array(field.widgets.enumerated()), id: \.offset) { wIdx, widget in
+                        if widget.page == pageIndex {
+                            FieldWidgetOverlayView(
+                                vm: vm,
+                                session: session,
+                                field: field,
+                                widget: widget,
+                                widgetIndex: wIdx,
+                                pageIndex: pageIndex,
+                                scaledSize: scaledSize
+                            )
+                        }
                     }
                 }
             }
 
             // Placed / Suggested Signature Box (when no native signature field is selected)
-            if session.selectedSignFields.isEmpty,
+            if session.signedOutputURL == nil,
+               session.selectedSignFields.isEmpty,
                let sigBox = session.placedSignature,
                sigBox.page == pageIndex {
                 PlacedSignatureOverlayView(
@@ -757,6 +804,11 @@ private struct FieldWidgetOverlayView: View {
                 axis: field.multiline ? .vertical : .horizontal
             )
             .focused($isTextFocused)
+            .onChange(of: vm.revealRequest, initial: true) { _, _ in
+                if widgetIndex == 0 && vm.takeFocus(for: field.name) {
+                    DispatchQueue.main.async { isTextFocused = true }
+                }
+            }
             .textFieldStyle(.plain)
             .font(.system(size: fontSize))
             .foregroundStyle(Color.black)
@@ -768,6 +820,7 @@ private struct FieldWidgetOverlayView: View {
                 RoundedRectangle(cornerRadius: 2.5)
                     .strokeBorder(borderColor, lineWidth: (isSelected || isAdvisory) ? 1.8 : 1)
             )
+            .help(isChanged ? (overLimitNote ?? field.displayLabel) : field.displayLabel)
         } else if interactive {
             Button {
                 vm.selectedFieldName = field.name
@@ -802,7 +855,10 @@ private struct FieldWidgetOverlayView: View {
         }
     }
 
+    private var overLimitNote: String? { field.overLimitNote(for: currentVal) }
+
     private var borderColor: Color {
+        if isChanged && overLimitNote != nil { return .red }
         if isAdvisory { return .orange }
         if isSelected { return .accentColor }
         if isChanged { return .green }

@@ -193,6 +193,56 @@ public struct FormFieldModel: Codable, Equatable, Hashable, Identifiable, Sendab
     }
 }
 
+/// Fields still to fill in, in reading order. An unticked box is usually a real answer, so it
+/// counts as blank only when the form marks it required.
+extension FormFieldModel {
+    /// Why `value` won't go in this text box, or nil. Typing past the limit is allowed and flagged, never cut:
+    /// the worker refuses the same values (`over_limit`), and counts characters the same way.
+    public func overLimitNote(for value: FormValue) -> String? {
+        guard kind == "text", let maxlen, maxlen > 0 else { return nil }
+        let count = value.stringValue.unicodeScalars.count
+        return count > maxlen ? "\(count) characters, but this box holds \(maxlen). Shorten it." : nil
+    }
+}
+
+public enum BlankFields {
+    public static func list(in fields: [FormFieldModel], values: [String: FormValue]) -> [FormFieldModel] {
+        inReadingOrder(fields).filter { isBlank($0, values) }
+    }
+
+    /// The first blank after `name`, wrapping to the top; nil when nothing is blank.
+    public static func next(after name: String?, in fields: [FormFieldModel], values: [String: FormValue]) -> FormFieldModel? {
+        let ordered = inReadingOrder(fields)
+        let start = ordered.firstIndex { $0.name == name }.map { $0 + 1 } ?? 0
+        return (ordered[start...] + ordered[..<start]).first { isBlank($0, values) }
+    }
+
+    private static func isBlank(_ field: FormFieldModel, _ values: [String: FormValue]) -> Bool {
+        field.isInteractiveInput && (field.kind != "checkbox" || field.required)
+            && (values[field.name] ?? field.value).isBlank(forKind: field.kind)
+    }
+
+    /// A damaged or hostile PDF can place a field anywhere, and Int() traps on a number it cannot hold.
+    private static func onPage(_ fraction: Double) -> Double {
+        fraction.isFinite ? min(max(fraction, 0), 1) : 0
+    }
+
+    private static func inReadingOrder(_ fields: [FormFieldModel]) -> [FormFieldModel] {
+        func position(_ field: FormFieldModel) -> (Int, Int, Double) {
+            guard let widget = field.widgets.first, widget.box.count == 4 else { return (.max, 0, 0) }
+            return (widget.page, Int((onPage(widget.box[1]) * 100).rounded()), onPage(widget.box[0])) // 1% of a page: one printed row
+        }
+        return fields.sorted { position($0) < position($1) }
+    }
+}
+
+/// Asks the page to scroll to a field, and to put the cursor in it when `focus` is set.
+public struct FieldReveal: Equatable, Sendable {
+    public let id = UUID()
+    public let name: String
+    public let focus: Bool
+}
+
 public struct MatchedProfileSummary: Codable, Equatable, Hashable, Sendable {
     public let id: String
     public let description: String
@@ -245,8 +295,30 @@ public struct InspectedDocument: Codable, Equatable, Sendable {
     public let signed_before: [PriorSignNote]
 }
 
+/// One file a multi-file open or batch signing could not finish, and why.
+public struct FileFailure: Codable, Equatable, Sendable {
+    public let file: String
+    public let error: String
+    public init(file: String, error: String) { self.file = file; self.error = error }
+
+    /// "Opened 2 of 4. Not opened: a.pdf (it needs a password to open); b.pdf (…)."
+    public static func summary(_ verb: String, done: Int, of total: Int, failures: [FileFailure]) -> String {
+        let named = failures.map { f -> String in
+            let reason = f.error.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return "\(f.file) (\(reason.isEmpty ? "no reason given" : reason))"
+        }
+        return "\(verb.capitalized) \(done) of \(total). Not \(verb): \(named.joined(separator: "; "))."
+    }
+
+    /// Files a batch did sign, but where not every digital signature verified afterward.
+    public static func unverified(_ files: [String]) -> String {
+        "Signed, not verified: \(files.joined(separator: ", ")). Check each before sending."
+    }
+}
+
 public struct InspectBatchResponse: Codable, Equatable, Sendable {
     public let documents: [InspectedDocument]
+    public let failed: [FileFailure]?
 }
 
 // MARK: - Execution & Signing RPC Payloads
@@ -298,6 +370,14 @@ public struct PrepareResult: Codable, Equatable, Sendable {
     public let signed_before: [PriorSignNote]?
     public let needs_ack: Bool?
     public let text: String?
+
+    /// True when the warnings already shown to the signer are all this file needs acknowledged. A new
+    /// warning, or an edit flagged for its own review, is not covered.
+    public func isCovered(bySeenWarnings seen: [String]) -> Bool {
+        guard (changes ?? []).allSatisfy({ $0.flags.isEmpty }) else { return false }
+        let own = warnings ?? []
+        return own.isEmpty ? needs_ack != true : Set(own).isSubset(of: Set(seen))
+    }
 }
 
 public struct SignatureSlotSuggestion: Equatable, Hashable, Sendable {
@@ -485,6 +565,130 @@ public struct SystemDiagnostics: Codable, Equatable, Sendable {
 public enum SignMode: String, Codable, Sendable {
     case cac
     case ink
+}
+
+/// What the app may say about a file it just finished. Ink is a picture of a signature, so it is
+/// never called CAC-signed or verified, and a CAC result names the signature added now rather than
+/// an earlier signer's (the applicant's, on a form you counter-sign). One signature that fails, new
+/// or old, is enough to say so.
+public struct SignedOutcome: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable { case verified, needsCheck, ink, inkNeedsCheck }
+
+    public let kind: Kind
+    /// The signer added in this step. Nil for ink, and when no new signature was found.
+    public let signer: String?
+    /// The three-reader seal is a verdict on the digital signatures in the file. It would read as a
+    /// verdict on ink, or on a signature that isn't there, so then it shows only a failure.
+    public let showsSeal: Bool
+
+    public init(mode: SignMode, signatures: [SignatureSummary], signedBefore: Set<String>) {
+        let failed = signatures.contains { !$0.ok }
+        guard mode == .cac else {
+            kind = failed ? .inkNeedsCheck : .ink
+            signer = nil
+            showsSeal = failed
+            return
+        }
+        // Without a field name a signature can't be told from an earlier one, so it doesn't count as new.
+        let added = signatures.filter { sig in sig.field.map { !signedBefore.contains($0) } ?? false }
+        kind = added.isEmpty || failed ? .needsCheck : .verified
+        signer = added.last?.signer
+        showsSeal = !added.isEmpty || failed
+    }
+
+    public var needsCheck: Bool { kind == .needsCheck || kind == .inkNeedsCheck }
+
+    public var headline: String {
+        switch kind {
+        case .verified: return "Signed & Verified"
+        case .needsCheck: return "Signed, Not Verified"
+        case .ink: return "Signed with Ink (Not a Digital Signature)"
+        case .inkNeedsCheck: return "Signed with Ink. An Existing Digital Signature Did Not Verify"
+        }
+    }
+
+    /// For the message banner when the worker sends no text of its own.
+    public func bannerText(fileName: String) -> String {
+        kind == .verified ? "Signed & verified \(fileName)." : "\(headline): \(fileName)."
+    }
+
+    public func emailBody(fileName: String) -> String {
+        let what: String
+        var caveat = ""
+        switch kind {
+        case .verified:
+            what = "CAC-signed PDF"
+        case .needsCheck where signer == nil:
+            what = "PDF"
+            caveat = " No new digital signature was found in it."
+        case .needsCheck:
+            what = "CAC-signed PDF"
+            caveat = " Not every digital signature in it verified."
+        case .ink, .inkNeedsCheck:
+            what = "PDF, signed with ink rather than a digital signature"
+            if kind == .inkNeedsCheck { caveat = " An existing digital signature in it did not verify." }
+        }
+        return "Attached is the \(what) (\(fileName)).\(caveat) Please review before sending."
+    }
+}
+
+/// Everything one batch signed, so the bar afterwards speaks for all of it and not just the file on screen.
+public struct SignedBatch: Equatable, Sendable {
+    public struct File: Equatable, Sendable {
+        public let url: URL
+        public let outcome: SignedOutcome
+        public let nextStep: String?
+
+        public init(url: URL, outcome: SignedOutcome, nextStep: String? = nil) {
+            self.url = url
+            self.outcome = outcome
+            self.nextStep = nextStep
+        }
+
+        public var name: String { url.lastPathComponent }
+    }
+
+    public let files: [File]
+
+    /// Nil for fewer than two files: a single file has its own bar.
+    public init?(files: [File]) {
+        guard files.count >= 2 else { return nil }
+        self.files = files
+    }
+
+    public var urls: [URL] { files.map(\.url) }
+
+    /// The names the bar lists. A long batch is cut short, but never at the cost of a file to check.
+    public func listed(limit: Int = 6) -> [File] {
+        guard files.count > limit else { return files }
+        let check = files.filter(\.outcome.needsCheck)
+        return check + files.filter { !$0.outcome.needsCheck }.prefix(max(0, limit - check.count))
+    }
+
+    public var needsCheck: Bool { files.contains { $0.outcome.needsCheck } }
+
+    public var headline: String {
+        let unverified = files.filter(\.outcome.needsCheck).count
+        if unverified > 0 { return "\(files.count) Files Signed, \(unverified) Not Verified" }
+        let all = files.allSatisfy { $0.outcome.kind == .verified }
+        return "\(files.count) Files Signed\(all ? " & Verified" : "")"
+    }
+
+    /// Forms of one kind share a next step, so each is said once.
+    public var nextSteps: [String] {
+        var seen = Set<String>()
+        return files.compactMap { $0.nextStep?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    public var emailSubject: String { "Signed Forms: \(files.count) files" }
+
+    public var emailBody: String {
+        let all = files.allSatisfy { $0.outcome.kind == .verified }
+        let list = files.map { "- \($0.name)" + ($0.outcome.kind == .verified ? "" : " (\($0.outcome.headline))") }
+        return "Attached are \(files.count) \(all ? "CAC-signed PDFs" : "PDFs"):\n"
+            + list.joined(separator: "\n") + "\nPlease review before sending."
+    }
 }
 
 /// The saved signature lifted from a PDF signed in Preview (`ink_status` / `ink_save`).
