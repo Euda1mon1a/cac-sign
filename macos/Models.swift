@@ -462,7 +462,7 @@ public struct SignerPersona: Codable, Equatable, Hashable, Identifiable, Sendabl
         ("license", "State License", "MD-12345"),
         ("clinic", "Clinic / Department", "Family Medicine Clinic"),
         ("unit", "Command / MTF", "Medical Treatment Facility"),
-        ("email", "Duty Email", "jane.q.doe.mil@health.mil")
+        ("email", "Duty Email", "jane.doe@example.invalid")
     ]
 }
 

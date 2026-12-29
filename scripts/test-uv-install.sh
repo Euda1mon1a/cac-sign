@@ -15,6 +15,17 @@ env -i HOME="$H" PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin \
   uv tool install --quiet ${UVFLAGS:-} "$SPEC" || { echo "INSTALL FAILED"; exit 1; }
 run() { env -i HOME="$H" PATH="$H/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"; }
 echo "== command: $(ls -l "$H/.local/bin/cac-sign" | sed "s#$R#R#g" | awk '{print $9, $10, $11}')"
+run cac-sign --version
+run "$H/.local/share/uv/tools/cac-sign/bin/python" - <<'PY'
+from importlib.metadata import version
+import subprocess
+import cac_sign_app as app
+app._modules()
+import cac_sign_mcp
+installed = version("cac-sign")
+assert subprocess.check_output(["cac-sign", "--version"], text=True).strip() == f"cac-sign {installed}"
+assert cac_sign_mcp.SERVER_INFO["version"] == installed
+PY
 run cac-sign --help > "$R/help.txt"
 sed -n '1,2p' "$R/help.txt"
 run cac-sign --history

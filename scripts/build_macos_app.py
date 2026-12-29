@@ -79,7 +79,9 @@ def verify_macos26_symbol_compat(binary_path: Path) -> None:
 def read_project_version() -> str:
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    return m.group(1) if m else "0.2.0"
+    if not m:
+        raise ValueError("Missing project version in pyproject.toml")
+    return m.group(1)
 
 
 def default_signing_identity() -> str:
