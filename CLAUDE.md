@@ -348,6 +348,10 @@ digest never matched the bytes Acrobat wrote to the Mac through Citrix drive map
     `--force` does not help. A comb box draws only the first /MaxLen characters while /V keeps them all, and
     the visual diff cannot see it, because the reviewed copy is cut the same way. The Mac app lets you type
     past the limit and flags it (`overLimitNote`), so nothing is lost in a paste;
+  - The privacy lock: a sheet is its own window above the main one, so the main cover can't hide it. Open every
+    panel with `.coveredSheet`, never `.sheet`, and give alerts and popovers `.hidden(while:)`
+    (`PrivacyCover.swift`; `tests/test_privacy_cover.py` fails otherwise). The panel stays open underneath,
+    disabled, and its Unlock button has no Return shortcut, so a double Return can't sign;
   - After signing, the app draws the signed file (`displayedPDFURL`) without the field overlays, which
     describe the original and would cover its values. `SignedBatch` is what the bar says after a batch;
     it shows only over a file that batch signed, since a green bar over any other would read as signed;

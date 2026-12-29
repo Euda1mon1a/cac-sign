@@ -38,7 +38,8 @@ public struct SettingsView: View {
                 }
         }
         .frame(minWidth: 680, minHeight: 480)
-        .sheet(item: $vm.verifyResultSheet) { res in
+        .privacyCover($vm.isPrivacyLocked)
+        .coveredSheet(item: $vm.verifyResultSheet, locked: $vm.isPrivacyLocked) { res in
             VerifySignatureResultSheet(result: res)
         }
     }

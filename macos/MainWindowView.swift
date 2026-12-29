@@ -306,35 +306,35 @@ public struct MainWindowView: View {
                 vm.isPrivacyLocked = true
             }
         }
-        .sheet(isPresented: $vm.showPreSignSheet) {
+        .coveredSheet(isPresented: $vm.showPreSignSheet, locked: $vm.isPrivacyLocked) {
             if let prep = vm.activePrepareResult {
                 PreSignReviewSheet(vm: vm, prep: prep)
                     .task { await vm.refreshInkStatus() }
             }
         }
-        .sheet(isPresented: $vm.showProfileBuilderSheet) {
+        .coveredSheet(isPresented: $vm.showProfileBuilderSheet, locked: $vm.isPrivacyLocked) {
             ProfileBuilderSheet(vm: vm)
         }
-        .sheet(isPresented: $vm.showAdvisoryNoteSheet) {
+        .coveredSheet(isPresented: $vm.showAdvisoryNoteSheet, locked: $vm.isPrivacyLocked) {
             AdvisoryClinicalNoteSheet(vm: vm)
         }
-        .sheet(isPresented: $vm.showPatientPasteSheet) {
+        .coveredSheet(isPresented: $vm.showPatientPasteSheet, locked: $vm.isPrivacyLocked) {
             ManualPatientPasteSheet(vm: vm)
         }
-        .sheet(isPresented: $vm.showQuickSignConfirmSheet) {
+        .coveredSheet(isPresented: $vm.showQuickSignConfirmSheet, locked: $vm.isPrivacyLocked) {
             if let plan = vm.quickSignPlan {
                 QuickSignConfirmSheet(vm: vm, plan: plan)
             }
         }
-        .sheet(isPresented: $vm.showBatchReviewSheet) {
+        .coveredSheet(isPresented: $vm.showBatchReviewSheet, locked: $vm.isPrivacyLocked) {
             BatchReviewSheet(vm: vm)
         }
-        .sheet(isPresented: $vm.showWarningsSheet) {
+        .coveredSheet(isPresented: $vm.showWarningsSheet, locked: $vm.isPrivacyLocked) {
             if let session = vm.currentSession {
                 DocumentWarningsDetailSheet(session: session)
             }
         }
-        .sheet(item: $vm.verifyResultSheet) { res in
+        .coveredSheet(item: $vm.verifyResultSheet, locked: $vm.isPrivacyLocked) { res in
             VerifySignatureResultSheet(result: res)
         }
         .alert(
@@ -342,7 +342,7 @@ public struct MainWindowView: View {
             isPresented: Binding(
                 get: { vm.quickSignSummaryAlert != nil },
                 set: { if !$0 { vm.quickSignSummaryAlert = nil } }
-            )
+            ).hidden(while: $vm.isPrivacyLocked)
         ) {
             Button("OK") { vm.quickSignSummaryAlert = nil }
         } message: {
@@ -637,7 +637,7 @@ private struct WorkspaceHeaderToolbar: View {
             .overlay(Capsule().strokeBorder(color.opacity(0.35), lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $showCardPopover, arrowEdge: .bottom) {
+        .popover(isPresented: $showCardPopover.hidden(while: $vm.isPrivacyLocked), arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Smart Card Certificates")
@@ -935,7 +935,7 @@ private struct VaultPrivacyShieldView: View {
             .padding(44)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial)
+        .background(Color(nsColor: .windowBackgroundColor))  // solid: a frosted cover lets large print through
         .vaultAmbientField(mood: .ironbark, energy: 0.24, intensity: intensity, level: level, enabled: enabled)
     }
 }
@@ -973,7 +973,8 @@ private struct CenterDocumentPane: View {
                 .background(Color.secondary.opacity(0.08))
             }
 
-            PostSignActionBar(session: session, batch: vm.signedBatch(containing: session)) {
+            PostSignActionBar(session: session, batch: vm.signedBatch(containing: session),
+                              locked: $vm.isPrivacyLocked) {
                 Task { await vm.continueSigningOutput(sessionID: session.id) }
             }
 
