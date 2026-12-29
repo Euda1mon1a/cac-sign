@@ -32,7 +32,7 @@ if HERE not in sys.path:
 # Heavy PDF/Quartz dependencies (cac_sign_desktop, pdf_readers) are imported lazily
 # on the first tool call so idle MCP startup stays fast and low-RAM.
 
-SERVER_INFO = {"name": "cac-sign-mcp", "version": "0.2.0"}
+SERVER_INFO = {"name": "cac-sign-mcp", "version": "0.3.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS: list[dict[str, Any]] = [

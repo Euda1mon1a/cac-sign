@@ -1,6 +1,6 @@
 [project]
 name = "cac-sign"
-version = "0.2.0"
+version = "0.3.0"
 description = "Convert Word forms to PDF, detect fields, fill and CAC-sign locally on a Mac."
 readme = "README.md"
 license = "MIT"

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+This release updates the command line, Finder actions and Python package.
+The native app changes below apply to builds from this tag. Users can check
+the command with `cac-sign --version`.
+
+- Review batch warnings before signing. Each file retains its own result.
+- Keep hidden form text out of agent output and flag it for review. Check
+  long answers before writing them into fields.
+- The macOS privacy cover extends to panels, Settings and Quick Look.
+- The compatibility check reports certain harmless deletion marks as warnings.
+  The signature and reader agreement checks still apply.
+
 ### Added
 
 - **Smart multi-signature slot classification & single-pass signing:** Spatial

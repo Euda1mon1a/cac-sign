@@ -11,6 +11,7 @@ clean place.
 
 1. **Bump the version** consistently:
    - `pyproject.toml` (`version`);
+   - the `--version` output in `cac_sign.py` and `SERVER_INFO["version"]` in `cac_sign_mcp.py`.
    - `install.sh` (`CAC_SIGN_REF`, the tag it installs);
    - every `vX.Y.Z` in `README.md` and `install.sh`'s comments.
    - run `uv lock --offline`; only the project's own version should change unless
@@ -24,6 +25,8 @@ clean place.
    - Build the wheel and run `scripts/test-uv-install.sh <new scratch dir> <wheel>`
      before uploading. Its smoke check imports both `document_inputs` and
      `field_detection`, checks DOCX service registration and detects a synthetic form.
+   It also compares the installed CLI and MCP versions against the distribution
+   metadata. Repeat it with the source archive to exercise the build path.
 3. **Pull request, then "Rebase and merge"**, so each commit keeps its own author. `main` takes
    changes only through pull requests.
 4. **Tag** the merge: create a GitHub release `vX.Y.Z` on `main`. Release tags can't be moved

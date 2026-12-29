@@ -64,16 +64,16 @@ You need an Apple silicon Mac (M1 or later), a CAC reader, and the DoD
 certificates in your keychain (see [Requirements](#requirements)). Then, in Terminal:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Euda1mon1a/cac-sign/v0.2.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Euda1mon1a/cac-sign/v0.3.0/install.sh | bash
 ```
 
-That installs release v0.2.0 in `~/.cac-sign`, adds two Finder Quick Actions and a
+That installs release v0.3.0 in `~/.cac-sign`, adds two Finder Quick Actions and a
 `cac-sign` command, and asks for the name, title and duty phone you want pre-filled
 on forms (press Enter to skip). To update, run the install line of a newer release.
 To remove it:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Euda1mon1a/cac-sign/v0.2.0/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/Euda1mon1a/cac-sign/v0.3.0/install.sh | bash -s -- --uninstall
 ```
 
 Your details and signing log stay in `~/Library/Application Support/cac-sign`
@@ -87,6 +87,12 @@ through updates and uninstalls. Delete that folder if you want them gone.
 brew install euda1mon1a/tap/cac-sign      # Homebrew
 uv tool install cac-sign                  # uv (or: pipx install cac-sign)
 ```
+
+To update a uv tool installation, run `uv tool install cac-sign@latest`. For
+Homebrew, use `brew update` and `brew upgrade euda1mon1a/tap/cac-sign`.
+Check `cac-sign --version` in a new shell. After a package update, run
+`cac-sign --setup` to refresh the Finder actions. The native application is
+installed separately.
 
 The curl installer and Homebrew install the exact package versions pinned in
 `uv.lock`. uv and pip resolve current versions within the ranges in
@@ -140,15 +146,15 @@ cac-sign ~/Downloads/"Doe_BLS Renewal.pdf"
 ```
 
 It recognises the form, shows what it will fill and sign, asks macOS for the PIN,
-and checks the result:
+and checks the result. This example uses fictional names and identifiers.
 
 ```
 Doe_BLS Renewal.pdf  [RTS course request (BLS/ALS/PALS), supervisor block]
     already signed: Applicant Signature by DOE.JANE.Q.1234567890, 13 Oct 2026 15:29 (valid)
-    kept Head Nurse or  OIC Print Full Name = "John Smith"
+    kept Head Nurse or  OIC Print Full Name = "Alex Example"
     will fill:  Yes = x;  Yes_2 = x;  Supervisor Duty Phone = ...;  Date = 14 OCT 2026
     will sign:  Signature
-DONE  Doe_BLS Renewal_signed.pdf  -- signed by SMITH.JOHN.A.0987654321, all 2 signature(s) verified intact
+DONE  Doe_BLS Renewal_signed.pdf  -- signed by EXAMPLE.ALEX.A.0987654321, all 2 signature(s) verified intact
 ```
 
 | Command | Does |

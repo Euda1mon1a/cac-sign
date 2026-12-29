@@ -892,6 +892,7 @@ def show_fields(path):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="cac-sign", description="CAC-sign PDFs on this Mac; convert Word forms locally before review.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("Usage:")[1])
+    ap.add_argument("--version", action="version", version="%(prog)s 0.3.0")
     ap.add_argument("files", nargs="*", help="PDF or DOCX file(s); DOCX converts locally to PDF")
     ap.add_argument("--list", action="store_true", help="Show fields and signatures (DOCX first exports a new PDF).")
     ap.add_argument("--verify", action="store_true",
