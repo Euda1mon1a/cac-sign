@@ -47,6 +47,10 @@
 - **Answers longer than their box are refused, never cut:** in a box drawn one cell per character, a
   nine-digit answer in five cells showed five digits while the file kept all nine. The app now turns the
   box red and says how many characters it holds; the CLI and agent tools refuse, even with `--force`.
+- **The privacy lock covers everything:** a review, patient paste box or other panel left open stayed
+  readable over the locked window, and Esc or Return still worked on it. Panels, the Settings window and
+  Quick Look are now covered and keep their contents; alerts and the card list hide until you unlock.
+  The cover is solid, not frosted.
 - **No flag where nothing changes:** a profile filling "x" over an applicant's "X" no longer
   counts as replacing their answer. That asked for a review and kept the form out of batch
   signing. The box is still filled and redrawn.

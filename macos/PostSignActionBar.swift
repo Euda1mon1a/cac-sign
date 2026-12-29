@@ -5,13 +5,16 @@ public struct PostSignActionBar: View {
     public let session: DocumentSession
     /// Set after a batch: the bar then shows and shares every file it signed.
     public let batch: SignedBatch?
+    @Binding private var locked: Bool
     public var onContinueSigning: (() -> Void)?
     @State private var showQuickLookSheet: Bool = false
     @State private var showNoMailAlert: Bool = false
 
-    public init(session: DocumentSession, batch: SignedBatch? = nil, onContinueSigning: (() -> Void)? = nil) {
+    public init(session: DocumentSession, batch: SignedBatch? = nil, locked: Binding<Bool>,
+                onContinueSigning: (() -> Void)? = nil) {
         self.session = session
         self.batch = batch
+        self._locked = locked
         self.onContinueSigning = onContinueSigning
     }
 
@@ -49,14 +52,14 @@ public struct PostSignActionBar: View {
             )
             .padding(.horizontal, 12)
             .padding(.top, 8)
-            .sheet(isPresented: $showQuickLookSheet) {
+            .coveredSheet(isPresented: $showQuickLookSheet, locked: $locked) {
                 SignedPDFQuickLookSheet(
                     originalURL: URL(fileURLWithPath: session.inspected.pdf_path),
                     signedURL: signedURL,
                     pageModels: session.inspected.pages
                 )
             }
-            .alert("No Mail Client Configured", isPresented: $showNoMailAlert) {
+            .alert("No Mail Client Configured", isPresented: $showNoMailAlert.hidden(while: $locked)) {
                 Button("Reveal in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting(batch?.urls ?? [signedURL])
                 }
